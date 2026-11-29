@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тактический симулятор</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">✶</span>
+    <div>
+      <p class="eyebrow">ПОЛЕВАЯ КОНСОЛЬ</p>
+      <h1>ТАКТИЧЕСКИЙ СИМУЛЯТОР</h1>
+    </div>
+  </div>
+  <p class="rules-hint">Юнит — солдат: круглая точка в цвете стороны. Атака выше защиты или подтверждённый крит: −1 HP. Бой идёт до уничтожения или бегства остальных сторон.</p>
+</header>
+
+<div id="app">
+  <aside class="army-panel">
+    <div class="panel-heading"><h2>Армии</h2></div>
+    <button id="army-add" class="primary-btn army-add" type="button">＋ Создать армию</button>
+    <p class="panel-hint">Перетащите армию на сторону конфликта. На узком экране выберите сторону в карточке армии.</p>
+    <div id="army-list"></div>
+    <div class="panel-actions">
+      <button id="army-export" class="ghost-btn" type="button">Экспорт армий</button>
+      <button id="army-import" class="ghost-btn" type="button">Импорт армий</button>
+      <input type="file" id="army-import-file" accept=".json,application/json" hidden>
+      <button id="army-clear" class="btn-danger" type="button">Очистить</button>
+    </div>
+  </aside>
+
+  <div class="battle-stage">
+    <section id="battle-setup">
+      <label class="check-label"><input type="checkbox" id="battle-crits" checked> Подтверждаемые криты</label>
+      <div id="battle-sides"></div>
+      <div class="setup-actions">
+        <button id="battle-add-side" class="ghost-btn" type="button">＋ Сторона конфликта</button>
+        <button id="battle-start" class="primary-btn" type="button">⚔ Начать сражение</button>
+      </div>
+      <p id="battle-error" class="battle-error"></p>
+    </section>
+
+    <section id="battle-playback" hidden>
+      <button type="button" id="territory-btn" class="territory-btn" disabled>Расширение территории</button>
+      <div class="battle-canvas-wrap"><canvas id="battle-canvas" width="1000" height="620"></canvas></div>
+      <p class="canvas-hint">ЛКМ — выделить юнита · Shift+ЛКМ — добавить к выделению · клик по пустому месту — снять выделение</p>
+      <div id="battle-scoreboard"></div>
+      <div id="battle-round-status">Раунд 0 · бой продолжается</div>
+      <div class="playback-controls">
+        <button id="round-prev" class="ghost-btn" type="button">← Предыдущий</button>
+        <button id="round-next" class="ghost-btn" type="button">Следующий →</button>
+        <button id="round-extend" class="primary-btn" type="button">Проиграть следующий раунд</button>
+        <button id="battle-full" class="primary-btn" type="button">Симулировать полное сражение</button>
+        <button id="battle-kill" class="btn-danger" type="button">Убить</button>
+        <button id="battle-again" class="ghost-btn" type="button">Вернуться к расстановке</button>
+      </div>
+      <div id="battle-log"></div>
+    </section>
+  </div>
+</div>
+
+<dialog id="army-dialog">
+  <form method="dialog" id="army-form">
+    <h3 id="army-dialog-title">НОВАЯ АРМИЯ</h3>
+    <div class="form-row">
+      <label>Название <input id="army-name" maxlength="80" required></label>
+      <label>Цвет <input type="color" id="army-color" value="#70dae8"></label>
+    </div>
+    <div class="editor-section-title">СОСТАВ АРМИИ · ТИПЫ СОЛДАТ</div>
+    <div id="type-list"></div>
+    <button type="button" id="type-add" class="primary-btn">＋ Добавить тип солдат</button>
+    <p id="army-error" class="army-error"></p>
+    <div class="dialog-actions">
+      <button type="submit" value="cancel" class="ghost-btn">Отмена</button>
+      <button type="submit" value="save" class="primary-btn" id="army-save">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="territory-dialog">
+  <h3>Расширение территории</h3>
+  <label>Сторона
+    <select id="territory-side"></select>
+  </label>
+  <div class="territory-dice">
+    <label>Бросок от <input id="territory-dice-from" type="number" value="1" min="1"></label>
+    <label>до <input id="territory-dice-to" type="number" value="20" min="1"></label>
+    <button type="button" id="territory-roll" class="ghost-btn">Бросить</button>
+  </div>
+  <label>Пси-атака <input id="territory-psi" type="number" min="1" placeholder="бросок или вручную"></label>
+  <p id="territory-result" class="territory-result"></p>
+  <p id="territory-error" class="form-error"></p>
+  <div class="territory-actions">
+    <button type="button" id="territory-cancel" class="ghost-btn">Отмена</button>
+    <button type="button" id="territory-activate">Активировать</button>
+  </div>
+</dialog>
+<script src="battle-engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

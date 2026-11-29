@@ -1,0 +1,382 @@
+/* styles.css — тактический симулятор */
+:root{
+    --bg:#070c12;
+    --panel:#0b141e;
+    --panel-raised:#101e2a;
+    --ink:#e4eef6;
+    --muted:#91a4b6;
+    --line:#273b4c;
+    --cyan:#78dfea;
+    --gold:#dfc189;
+    color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font-family:'Bahnschrift','Avenir Next',Arial,sans-serif;
+    font-size:14px;
+}
+button,input,select{font:inherit}
+button{
+    color:inherit;
+    cursor:pointer;
+    transition:background .16s,border-color .16s,color .16s;
+}
+button:disabled{opacity:.4;cursor:not-allowed}
+button:hover:not(:disabled){color:var(--cyan)}
+[hidden]{display:none!important}
+h1,h2,p{margin:0}
+
+/* ---------- Шапка ---------- */
+.topbar{
+    height:76px;
+    padding:0 24px;
+    display:flex;
+    gap:16px;
+    align-items:center;
+    background:#0a111a;
+    border-bottom:1px solid var(--line);
+}
+.brand{display:flex;gap:12px;align-items:center}
+.brand-mark{color:var(--gold);font-size:26px}
+.brand h1{font-size:17px;font-weight:600;letter-spacing:3px;margin-top:4px}
+.eyebrow{
+    font:10px 'SFMono-Regular',Consolas,monospace;
+    letter-spacing:2px;
+    color:var(--muted);
+}
+.rules-hint{
+    margin-left:auto;
+    max-width:520px;
+    font-size:11px;
+    color:var(--muted);
+    text-align:right;
+    line-height:1.5;
+}
+
+/* ---------- Каркас ---------- */
+#app{
+    display:flex;
+    height:calc(100dvh - 76px);
+    overflow:hidden;
+}
+.panel{
+    background:rgba(10,19,28,.97);
+    border:1px solid var(--line);
+    border-radius:6px;
+    box-shadow:0 12px 50px #0005;
+}
+
+/* ---------- Левая панель: армии ---------- */
+.army-panel{
+    width:320px;
+    flex:none;
+    display:flex;
+    flex-direction:column;
+    padding:0 0 14px;
+    overflow:hidden;
+	background: var(--panel);            /* панель получает собственный фон, отличный от сцены */
+	border-right: 1px solid var(--line); /* чёткая вертикальная граница справа */
+	box-shadow: 6px 0 18px -8px #0009;   /* мягкая тень вправо — колонка «отлипает» от сцены */
+
+}
+.panel-heading{padding:18px 16px 10px}
+.panel-heading h2{font-size:20px;font-weight:500}
+.primary-btn{
+    background:#18303c;
+    border:1px solid #537c88;
+    color:#c9f2f6;
+    border-radius:4px;
+    padding:9px 14px;
+    font-size:13px;
+    letter-spacing:.4px;
+}
+.primary-btn:hover:not(:disabled){background:#1f4453;color:#eaffff}
+.ghost-btn{
+    background:transparent;
+    border:1px solid var(--line);
+    border-radius:4px;
+    padding:8px 12px;
+    font-size:12px;
+}
+.army-add{margin:0 16px 12px}
+#army-list{
+    overflow:auto;
+    flex:1;
+    min-height:0;
+    padding:0 12px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+}
+.army-card{
+    border:1px solid var(--line);
+    border-left:3px solid var(--army-color,var(--cyan));
+    border-radius:4px;
+    background:#0d1822;
+    padding:9px 10px;
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+}
+.army-card:active{cursor:grabbing}
+.army-card-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+}
+.army-card-tools{display:flex;gap:4px}
+.icon-btn{
+    width:30px;
+    height:30px;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    background:#0d1822;
+    border:1px solid var(--line);
+    border-radius:4px;
+}
+.icon-btn.small{width:26px;height:26px;font-size:14px}
+.army-card small,.panel-hint,.side-hint,.chip-empty{
+    color:var(--muted);
+    font-size:11px;
+}
+.army-in-battle{color:var(--gold)}
+.panel-hint{padding:12px 16px 0}
+select{
+    background:#080f17;
+    border:1px solid var(--line);
+    border-radius:4px;
+    color:var(--ink);
+    padding:5px 8px;
+}
+
+/* ---------- Кнопки панели: экспорт / импорт / очистка ---------- */
+.panel-actions{
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    margin:10px 16px 0;
+    padding-top:12px;
+    border-top:1px solid var(--line);
+}
+.panel-actions .ghost-btn{width:100%}
+.btn-danger{
+    background:#3a0f12;
+    border:1px solid #a23a3a;
+    color:#ffb3ab;
+    border-radius:4px;
+    padding:8px 12px;
+    font-size:12px;
+}
+.btn-danger:hover:not(:disabled){
+    background:#5c1a1e;
+    color:#ffe0dc;
+}
+
+/* ---------- Расстановка ---------- */
+.battle-stage{
+    flex:1;
+    min-width:0;
+    overflow:auto;
+    padding:18px;
+}
+#battle-setup{
+    max-width:900px;
+    display:flex;
+    flex-direction:column;
+    gap:12px;
+}
+.check-label{
+    display:flex;
+    gap:8px;
+    align-items:center;
+    color:#bdcbd6;
+    font-size:12px;
+}
+#battle-sides{display:flex;flex-wrap:wrap;gap:12px}
+.battle-side{
+    flex:1 1 260px;
+    min-width:240px;
+    border:1px dashed #3d5263;
+    border-top:2px solid var(--side-color,var(--cyan));
+    border-radius:6px;
+    background:var(--panel);
+    padding:12px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+}
+.battle-side.dragover{
+    border-color:var(--side-color,var(--cyan));
+    background:#12202e;
+}
+.battle-side-head{display:flex;gap:8px;align-items:center}
+.battle-side-head input{
+    flex:1;
+    min-width:0;
+    background:#080f17;
+    border:1px solid var(--line);
+    border-radius:4px;
+    color:var(--ink);
+    padding:6px 8px;
+}
+.battle-side-chips{display:flex;flex-wrap:wrap;gap:6px}
+.army-chip{
+    display:inline-flex;
+    gap:6px;
+    align-items:center;
+    border:1px solid var(--army-color,var(--cyan));
+    color:var(--ink);
+    border-radius:3px;
+    padding:3px 7px;
+    font-size:11px;
+    background:#0d1822;
+}
+.chip-remove{background:none;border:0;color:var(--muted);padding:0 2px}
+.setup-actions{display:flex;gap:8px;flex-wrap:wrap}
+.battle-error{
+    color:#ff9b83;
+    min-height:18px;
+    font-size:12px;
+}
+
+/* ---------- Проигрывание ---------- */
+#battle-playback{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    max-width:1040px;
+}
+.battle-canvas-wrap{position:relative}
+#battle-canvas{
+    width:100%;
+    height:auto;
+    display:block;
+    background:#070c12;
+    border:1px solid var(--line);
+    border-radius:6px;
+}
+#battle-canvas{
+    cursor:crosshair;
+}
+.canvas-hint{
+    margin:6px 2px 0;
+    font-size:11px;
+    color:var(--muted);
+    letter-spacing:.3px;
+}
+#battle-scoreboard{
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    font:11px 'SFMono-Regular',Consolas,monospace;
+    color:var(--muted);
+    margin-top:8px;
+}
+#battle-round-status{
+    font:12px 'SFMono-Regular',Consolas,monospace;
+    letter-spacing:1px;
+    color:var(--gold);
+}
+.playback-controls{display:flex;flex-wrap:wrap;gap:8px}
+#battle-log details{
+    border:1px solid var(--line);
+    border-radius:4px;
+    padding:8px 12px;
+    background:var(--panel);
+}
+#battle-log summary{
+    cursor:pointer;
+    color:var(--cyan);
+    font-size:12px;
+}
+#battle-log p{
+    font-size:12px;
+    color:var(--muted);
+    margin:6px 0 0;
+}
+#battle-log .log-scroll{
+    max-height:240px;
+    overflow-y:auto;
+    margin-top:6px;
+    padding-right:6px;
+    scrollbar-width:thin;
+}
+#battle-log .log-round p{
+    margin:0 0 4px;
+}
+#battle-log .log-manual{
+    color:var(--gold);
+}
+
+/* ---------- Диалог армии ---------- */
+dialog#army-dialog{
+    background:var(--panel-raised);
+    color:var(--ink);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:20px 22px;
+    width:min(680px,94vw);
+    max-height:90dvh;
+    overflow:auto;
+}
+#army-dialog::backdrop{background:#000a}
+#army-dialog h3{margin-bottom:14px;font-size:16px;letter-spacing:1px}
+.form-row{display:flex;gap:12px;margin-bottom:14px}
+.form-row label{flex:1;display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.form-row input{
+    background:#080f17;border:1px solid var(--line);border-radius:4px;
+    color:var(--ink);padding:7px 9px;font-size:13px;
+}
+.form-row label:last-child{flex:0 0 auto}
+#army-color{width:64px;height:36px;padding:2px}
+.editor-section-title{
+    font:10px 'SFMono-Regular',Consolas,monospace;
+    letter-spacing:1.8px;
+    color:var(--gold);
+    margin:6px 0 10px;
+}
+#type-list{display:flex;flex-direction:column;gap:10px;margin-bottom:10px}
+.type-form{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.type-form-head{display:flex;gap:8px;margin-bottom:8px}
+.type-form-head input{
+    flex:1;min-width:0;
+    background:#080f17;border:1px solid var(--line);border-radius:4px;
+    color:var(--ink);padding:6px 8px;font-size:13px;
+}
+.type-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.type-grid label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted)}
+.type-grid input{
+    background:#080f17;border:1px solid var(--line);border-radius:4px;
+    color:var(--ink);padding:6px 8px;font-size:13px;
+}
+.army-error{color:#ff9b83;font-size:12px;min-height:16px}
+.dialog-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.army-comp{display:flex;flex-direction:column;gap:2px;margin-top:2px}
+.army-comp small{font-size:10.5px;color:var(--muted)}
+
+@media (max-width:760px){
+    #app{flex-direction:column}
+    .army-panel{width:100%;max-height:42dvh}
+    .rules-hint{display:none}
+    .type-grid{grid-template-columns:repeat(2,1fr)}
+}
+
+/* ---------- Расширение территории ---------- */
+.territory-btn{background:#5a6672;border:1px solid #5a6672;border-radius:6px;padding:8px 14px;font-size:13px;color:#e4eef6}
+.territory-btn:not(:disabled):hover{color:#fff}
+.territory-btn.territory-active{color:#0a111a;font-weight:600}
+#territory-dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:20px;min-width:320px;max-width:440px}
+#territory-dialog::backdrop{background:#000a}
+#territory-dialog:not([open]){display:none}
+#territory-dialog[open]{display:flex;flex-direction:column;gap:12px}
+#territory-dialog label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+#territory-dialog input,#territory-dialog select{background:#0a1420;border:1px solid var(--line);border-radius:4px;color:var(--ink);padding:6px 8px}
+.territory-dice{display:flex;gap:8px;align-items:flex-end}
+.territory-dice label{flex:1}
+.territory-result{font-size:12px;color:var(--gold)}
+.territory-actions{display:flex;gap:8px;justify-content:flex-end}
