@@ -1,10 +1,12 @@
 /* battle-engine.js — боевой движок тактического симулятора (самодостаточный модуль).
    Правила:
-   - Юнит — солдат: HP, атака (мин–макс), защита (мин–макс), один бросок за раунд.
+   - Юнит — солдат: HP, атака (мин–макс), защита (мин–макс), МультиАтака (число атак за раунд),
+     Урон (HP, снимаемое одной успешной атакой).
    - Сектора: Столкновение (атакует), арьергард (атакует), тыл (не атакует).
    - В чужой тыл попасть нельзя, пока у стороны целы Столкновение и арьергард.
    - Солдат в тылу сбегает через 3 раунда; если у стороны выбито всё поле боя — тыл бежит сразу.
-   - Попадание: бросок атаки СТРОГО выше броска защиты — минус 1 HP.
+   - Попадание: бросок атаки СТРОГО выше броска защиты — минус Урон HP.
+     Каждая атака мультиатаки — отдельные броски атаки и защиты; цель погибла — оставшиеся атаки не тратятся.
    - Подтверждаемый крит: только максимальный бросок атаки даёт проверку подтверждения,
      шанс 5% за каждую полную пятёрку верхнего порога атаки, максимум 100%; крит бьёт сквозь защиту.
    - Бой идёт до уничтожения или бегства всех сторон, кроме одной (иначе ничья). */
@@ -61,11 +63,16 @@
             attackMin: t.attackMin ?? 5,
             attackMax: t.attackMax ?? 20,
             defenseMin: t.defenseMin ?? 5,
-            defenseMax: t.defenseMax ?? 20
+            defenseMax: t.defenseMax ?? 20,
+            multiAttack: t.multiAttack ?? 1,
+            damage: t.damage ?? 1
         };
-        for (const k of ['count', 'hp', 'attackMin', 'attackMax', 'defenseMin', 'defenseMax']) {
+        const BOUNDS = {count: [0, 100000], hp: [1, 300], attackMin: [0, 1000], attackMax: [0, 1000],
+                        defenseMin: [0, 1000], defenseMax: [0, 1000], multiAttack: [1, 100], damage: [0, 100000]};
+        for (const k of Object.keys(BOUNDS)) {
+            const [lo, hi] = BOUNDS[k];
             out[k] = Number(out[k]);
-            if (!int(out[k]) || out[k] < (k === 'hp' ? 1 : 0) || out[k] > (k === 'hp' ? 300 : 100000))
+            if (!int(out[k]) || out[k] < lo || out[k] > hi)
                 throw Error(`Тип «${out.name}»: некорректный параметр ${k}.`);
         }
         if (out.attackMin > out.attackMax || out.defenseMin > out.defenseMax)
@@ -131,6 +138,9 @@
                             defenseMax: t.defenseMax,
                             psiMin: t.psiMin,
                             psiMax: t.psiMax,
+                            multiAttack: t.multiAttack,
+                            damage: t.damage,
+                            armyColor: String(a.color || ''),
                             sector: placed + i < centerCount ? 'center' : 'guard',
                             rearTurns: 0,
                             escaped: false,
@@ -181,11 +191,7 @@
             esc: state.units.map(u => u.escaped ? 1 : 0),
             dead: state.units.map(u => u.dead ? 1 : 0),
             fire: fire.map(f => [f[0], f[1]]),
-            rolls: rolls ? {
-                u: rolls.map(r => r.u), t: rolls.map(r => r.t),
-                a: rolls.map(r => r.a), d: rolls.map(r => r.d),
-                h: rolls.map(r => r.h), c: rolls.map(r => r.c)
-            } : {u: [], t: [], a: [], d: [], h: [], c: []},
+            rolls: (rolls || []).map(r => [r.u, r.t, r.a, r.d, r.h, r.c]),
             scores: computeScores(state).map(s => ({...s}))
         };
         state.snapshots.push(snap);
@@ -263,9 +269,9 @@
             if (!u.dead && !u.escaped && u.sector !== 'rear')
                 attackers.push(i);
         }
-        const rollsArr = []; /* броски текущего раунда: для консоли и истории */
         shuffle(attackers, rnd);
         const fire = [];
+        const roundRolls = [];
         let hits = 0;
         const hitsBy = {};
         const killsBy = {};
@@ -274,63 +280,56 @@
             if (u.dead || u.escaped)
                 continue; /* мог погибнуть от более ранней атаки в этом же раунде */
             /* Приоритет целей: чужое Столкновение -> чужой арьергард -> чужой тыл */
-            let pool = null;
-            for (const s of state.sides) {
-                if (s.id === u.sideId)
-                    continue;
-                if (pools.get(s.id).center.length) {
-                    pool = pools.get(s.id).center;
+            /* Приоритет целей: чужое Столкновение -> чужой арьергард -> чужой тыл.
+               Пул может опустеть посреди раунда (цели гибнут от мультиатак) —
+               тогда атакующий переходит к следующему приоритету, а не пропускает атаку. */
+            let ti = -1;
+            for (const sec of ['center', 'guard', 'rear']) {
+                for (const s of state.sides) {
+                    if (s.id === u.sideId)
+                        continue;
+                    if (pools.get(s.id)[sec].length) {
+                        ti = pickAlive(pools.get(s.id)[sec], units, rnd);
+                        if (ti >= 0)
+                            break;
+                    }
+                }
+                if (ti >= 0)
                     break;
-                }
             }
-            if (!pool)
-                for (const s of state.sides) {
-                    if (s.id === u.sideId)
-                        continue;
-                    if (pools.get(s.id).guard.length) {
-                        pool = pools.get(s.id).guard;
-                        break;
-                    }
-                }
-            if (!pool)
-                for (const s of state.sides) {
-                    if (s.id === u.sideId)
-                        continue;
-                    if (pools.get(s.id).rear.length) {
-                        pool = pools.get(s.id).rear;
-                        break;
-                    }
-                }
-            if (!pool)
-                continue;
-            const ti = pickAlive(pool, units, rnd);
             if (ti < 0)
                 continue;
             const t = units[ti];
             const mods = state.psi ? (state.psi.mods || {}) : {};
             const aMax = Math.max(u.attackMin, u.attackMax + (mods[u.sideId] || 0) + (mods[u.id] || 0));
             const dMax = Math.max(t.defenseMin, t.defenseMax + (mods[t.sideId] || 0) + (mods[t.id] || 0));
-            const aRoll = ri(rnd, u.attackMin, aMax);
-            const dRoll = ri(rnd, t.defenseMin, dMax);
-            let hit = aRoll > dRoll;
-            let crit = false;
-            if (!hit && state.rules.critsEnabled && aRoll === aMax) {
-                const chance = critChance(aMax);
-                if (chance > 0 && rnd() < chance) {
-                    hit = true;
-                    crit = true;
+            /* МультиАтака: юнит наносит несколько атак по выбранной цели;
+               цель погибла или сбежала — оставшиеся атаки не тратятся. */
+            const attacks = Math.max(1, u.multiAttack || 1);
+            const dmg = Math.max(0, u.damage == null ? 1 : u.damage);
+            for (let at = 0; at < attacks && !t.dead && !t.escaped; at++) {
+                const aRoll = ri(rnd, u.attackMin, aMax);
+                const dRoll = ri(rnd, t.defenseMin, dMax);
+                let hit = aRoll > dRoll;
+                let crit = false;
+                if (!hit && state.rules.critsEnabled && aRoll === aMax) {
+                    const chance = critChance(aMax);
+                    if (chance > 0 && rnd() < chance) {
+                        hit = true;
+                        crit = true;
+                    }
                 }
-            }
-            rollsArr.push({u: ai, t: ti, a: aRoll, d: dRoll, h: hit ? 1 : 0, c: crit ? 1 : 0});
-            if (hit) {
-                t.hp -= 1;
-                if (t.hp <= 0) {
-                    t.dead = true;
-                    killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
+                roundRolls.push({u: ai, t: ti, a: aRoll, d: dRoll, h: hit ? 1 : 0, c: crit ? 1 : 0});
+                if (hit) {
+                    t.hp -= dmg;
+                    if (t.hp <= 0) {
+                        t.dead = true;
+                        killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
+                    }
+                    fire.push([ai, ti]);
+                    hits++;
+                    hitsBy[u.sideId] = (hitsBy[u.sideId] || 0) + 1;
                 }
-                fire.push([ai, ti]);
-                hits++;
-                hitsBy[u.sideId] = (hitsBy[u.sideId] || 0) + 1;
             }
         }
         /* Тылы: бегство при потере поля боя либо отсчёт трёх раундов */
@@ -354,9 +353,9 @@
         state.rngState = Math.floor(rnd() * 4294967296);
         state.completedRounds++;
         state.fireLines = fire;
-        state.lastRolls = rollsArr;
+        state.lastRolls = roundRolls;
         state.log.push({round: state.completedRounds, hits, hitsBy, killsBy});
-        pushSnapshot(state, fire, rollsArr);
+        pushSnapshot(state, fire, roundRolls);
         state.scores = computeScores(state);
         const standing = state.sides.filter(s => units.some(u => u.sideId === s.id && !u.dead && !u.escaped));
         if (standing.length <= 1) {
@@ -372,8 +371,6 @@
         round = Math.max(0, Math.min(state.completedRounds, Math.floor(round)));
         const snap = state.snapshots[round];
         const sectors = ['center', 'guard', 'rear'];
-        const rr = snap.rolls || {u: [], t: [], a: [], d: [], h: [], c: []};
-        const lastRolls = rr.u.map((ru, i) => ({u: ru, t: rr.t[i], a: rr.a[i], d: rr.d[i], h: rr.h[i], c: rr.c[i]}));
         const units = state.units.map((u, i) => ({
             ...u,
             hp: snap.hp[i],
@@ -386,7 +383,7 @@
             units,
             scores: snap.scores.map(s => ({...s})),
             fireLines: snap.fire.map(f => [f[0], f[1]]),
-            lastRolls,
+            lastRolls: (snap.rolls || []).map(r => ({u: r[0], t: r[1], a: r[2], d: r[3], h: r[4], c: r[5]})),
             completedRounds: round,
             finished: round === state.completedRounds ? state.finished : false,
             winnerId: round === state.completedRounds ? state.winnerId : null,
@@ -406,11 +403,9 @@
 
     /* ---------- Расширение территории ---------- */
     /* Активация: sideId — сторона-активатор, psiValue — результат Пси-атаки.
-       Каждый живой юнит сторон-соперников бросает Пси-защиту отдельно;
-       проваливший (бросок строго ниже psiValue) получает персональный мод −5.
-       rolls — счётчики {passed, failed} по сторонам, detail — бросок каждого
-       юнита {id, sideId, type, roll, failed}. Повторный вызов с sideId = null
-       снимает все бафы и дебафы. */
+       Возвращает {sideId, psi, rolls, failed}; rolls — лучший бросок Пси-защиты
+       каждой стороны противника, failed — провалившие (строго ниже psiValue).
+       Повторный вызов с sideId = null снимает все бафы и дебафы. */
     function applyTerritory(state, sideId, psiValue) {
         if (!state || !Array.isArray(state.sides))
             throw Error('Некорректное состояние боя.');
@@ -429,27 +424,29 @@
         state.psi.activeSide = activator.id;
         state.psi.mods[activator.id] = 5;
         const rnd = mulberry32(state.rngState);
-        const rolls = {}, detail = [];
+        /* Пси-защиту бросает каждый живой юнит отдельно; проваливший получает персональный дебаф -5. */
+        const failed = [], counts = {}, unitRolls = [];
         for (const s of state.sides) {
             if (s.id === activator.id)
                 continue;
-            let passed = 0, failed = 0;
+            counts[s.id] = {passed: 0, failed: 0};
             for (const u of state.units) {
                 if (u.sideId !== s.id || u.dead || u.escaped)
                     continue;
                 const r = ri(rnd, u.psiMin, u.psiMax);
-                const fail = r < psi;
-                detail.push({id: u.id, sideId: s.id, type: u.typeName, roll: r, failed: fail});
-                if (fail) {
+                const isFail = r < psi;
+                unitRolls.push({id: u.id, sideId: s.id, type: u.typeName, roll: r, failed: isFail});
+                if (isFail) {
                     state.psi.mods[u.id] = -5;
-                    failed++;
+                    counts[s.id].failed++;
                 } else
-                    passed++;
+                    counts[s.id].passed++;
             }
-            rolls[s.id] = {passed, failed};
+            if (counts[s.id].failed)
+                failed.push(s.id);
         }
         state.rngState = Math.floor(rnd() * 4294967296);
-        state.psi.last = {sideId: activator.id, psi, rolls, detail};
+        state.psi.last = {sideId: activator.id, psi, rolls: unitRolls.slice(), counts, failed: failed.slice()};
         return state.psi.last;
     }
 

@@ -22,7 +22,21 @@
     let autoRunning = false;
     let selection = new Set();
     let manualLog = []; /* ручные убой: {round, killsBy: {sideId: n}} */
-    window.__tactsim = {}; /* отладочный доступ из консоли браузера */
+    window.__tactsim = {}; /* отладочный доступ из консоли */
+
+    let animSpeed = 1; /* множитель скорости анимации из бегунка */
+    let animState = null; /* {start, duration, active} — живое применение скорости без скачка */
+    try {
+        const v = parseFloat(localStorage.getItem('tactsim-anim-speed'));
+        if (Number.isFinite(v) && v >= 0.25 && v <= 4)
+            animSpeed = v;
+    } catch (e) {}
+
+    function animDuration() {
+        const shots = result && result.fireLines ? result.fireLines.length : 0;
+        return matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 :
+            Math.min(5000, 750 + shots * 150) / animSpeed;
+    }
 
     function loadArmies() {
         try {
@@ -50,7 +64,7 @@
     /* ---------- ЛЕВАЯ ПАНЕЛЬ: СПИСОК АРМИЙ ---------- */
 
     function typeLine(t) {
-        return `${t.name}: ${t.count} · HP ${t.hp} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
+        return `${t.name}: ${t.count} · HP ${t.hp} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
     }
 
     function armyCard(a) {
@@ -114,9 +128,12 @@
     let draft = null;
     const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2);
 
+    /* Сетка редактора: 3 строки × 4 столбца. Порядок = порядок заполнения по строкам. */
     const TYPE_FIELDS = [
         ['count', 'Численность', 0, 100000],
         ['hp', 'HP', 1, 300],
+        ['multiAttack', 'МультиАтака', 1, 100],
+        ['damage', 'Урон', 0, 100000],
         ['attackMin', 'Атака от', 0, 1000],
         ['attackMax', 'Атака до', 0, 1000],
         ['defenseMin', 'Защита от', 0, 1000],
@@ -151,7 +168,11 @@
                 const l = node('label', label);
                 const input = node('input');
                 input.type = 'number';
-                input.value = t[key] != null ? t[key] : (key === 'psiMin' ? (t.defenseMin ?? 5) : key === 'psiMax' ? (t.defenseMax ?? 20) : '');
+                input.value = t[key] != null ? t[key] :
+                    key === 'psiMin' ? (t.defenseMin ?? 5) :
+                    key === 'psiMax' ? (t.defenseMax ?? 20) :
+                    key === 'multiAttack' ? 1 :
+                    key === 'damage' ? 1 : '';
                 input.min = min;
                 input.max = max;
                 input.setAttribute('aria-label', `${label} — тип ${i + 1}`);
@@ -170,7 +191,7 @@
         draft = item
             ? {id: item.id, name: item.name || '', color: item.color || '#70dae8', types: ENGINE.types(item).map(t => ({...t}))}
             : {id: uid(), name: '', color: PALETTE[armies.length % PALETTE.length],
-               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20}]};
+               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1}]};
         $('army-dialog-title').textContent = item ? 'РЕДАКТИРОВАНИЕ АРМИИ' : 'НОВАЯ АРМИЯ';
         $('army-name').value = draft.name;
         $('army-color').value = draft.color;
@@ -211,7 +232,7 @@
     });
 
     $('type-add').onclick = () => {
-        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20});
+        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1});
         renderTypeList();
     };
     $('army-add').onclick = () => openArmyDialog(null);
@@ -410,10 +431,6 @@
             manualLog = [];
             territory = {sideId: null, sideName: '', color: '', psi: null};
             result = fullResult;
-            window.__tactsim.fullResult = fullResult;
-            window.__tactsim.result = result;
-            window.__tactsim.psiRolls = () => (fullResult.psi && fullResult.psi.last && fullResult.psi.last.detail) || [];
-            window.__tactsim.lastRolls = () => fullResult.lastRolls || [];
             $('battle-setup').hidden = true;
             $('battle-playback').hidden = false;
             selection.clear();
@@ -427,8 +444,14 @@
 
     const canvas = $('battle-canvas');
     const ctx = canvas.getContext('2d');
-    const CX = 500, CY = 380;
+    const CX = canvas.width / 2;
+    const CY = canvas.height / 2;
     const SECTOR_RADIUS = {center: 140, guard: 205, rear: 268};
+    const SPAN_CFG = {
+        center: {k: 2.2, cap: 3.0},  /* Столкновение — растянутая дуга */
+        guard: {k: 1.0, cap: 3.0},  /* арьергард — исходная плотная дуга */
+        rear: {k: 1.0, cap: 2.6}
+    };
 
     function jitter(i) {
         let h = (i * 2654435761) >>> 0;
@@ -449,7 +472,8 @@
                 if (!idx.length)
                     continue;
                 const m = idx.length;
-                const span = Math.min(2.6, 0.5 + m * 0.02);
+                const cfg = SPAN_CFG[sector];
+                const span = Math.min(Math.min(cfg.cap, 2 * Math.PI / nSides - 0.2), (0.5 + m * 0.02) * cfg.k);
                 idx.forEach((ui, k) => {
                     const t = m === 1 ? 0 : (k / (m - 1) - 0.5) * span;
                     const a = angle + t;
@@ -469,13 +493,23 @@
         return s ? s.color : '#91a4b6';
     }
 
+    /* Затемнение/осветление hex-цвета: k < 1 темнее, k > 1 светлее (каналы обрезаются до 255). */
+    function shade(hex, k) {
+        if (!/^#[0-9a-fA-F]{6}$/.test(hex))
+            return hex;
+        const r = Math.min(255, Math.round(parseInt(hex.slice(1, 3), 16) * k));
+        const g = Math.min(255, Math.round(parseInt(hex.slice(3, 5), 16) * k));
+        const b = Math.min(255, Math.round(parseInt(hex.slice(5, 7), 16) * k));
+        return 'rgb(' + r + ',' + g + ',' + b + ')';
+    }
+
     function draw(round, p) {
         if (!result)
             return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.strokeStyle = '#152738';
         ctx.lineWidth = 1;
-        for (const r of [140, 205, 268]) {
+        for (const r of Object.values(SECTOR_RADIUS)) {
             ctx.beginPath();
             ctx.arc(CX, CY, r, 0, Math.PI * 2);
             ctx.stroke();
@@ -484,18 +518,28 @@
         const pos = layoutPositions(result.units, fullResult.sides);
         const radius = result.units.length > 2500 ? 2.2 : result.units.length > 800 ? 3 : 4;
         const prevActive = i => prev && !prev.units[i].dead && !prev.units[i].escaped;
-        if (result.fireLines.length) {
-            ctx.save();
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = 'rgba(255, 214, 140, ' + (0.65 * p).toFixed(3) + ')';
-            for (const [ai, ti] of result.fireLines) {
+        /* Выстрелы раунда проигрываются последовательно: видна ровно одна линия,
+           в момент начала следующего слота предыдущая исчезает, последняя гаснет в конце. */
+        const shots = result.fireLines.length;
+        if (shots && p > 0) {
+            const idx = Math.min(shots - 1, Math.floor(p * shots));
+            const local = shots > 1 ? (p - idx / shots) * shots : p;
+            let alpha = Math.min(1, local * 4);
+            if (idx === shots - 1 && p > 0.9)
+                alpha *= Math.max(0, 1 - (p - 0.9) / 0.1);
+            if (alpha > 0) {
+                const [ai, ti] = result.fireLines[idx];
                 const a = pos[ai], b = pos[ti];
+                ctx.save();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = sideColor(result.units[ai].sideId); /* цвет стороны-стрелка */
+                ctx.globalAlpha = 0.65 * alpha;
                 ctx.beginPath();
                 ctx.moveTo(a.x, a.y);
                 ctx.lineTo(b.x, b.y);
                 ctx.stroke();
+                ctx.restore();
             }
-            ctx.restore();
         }
         for (let i = 0; i < result.units.length; i++) {
             const u = result.units[i];
@@ -506,10 +550,17 @@
             else if (u.escaped)
                 alpha = prevActive(i) ? Math.max(0.3, 1 - 0.7 * p) : 0.3;
             ctx.globalAlpha = alpha;
-            ctx.fillStyle = sideColor(u.sideId);
+            const col = sideColor(u.sideId);
+            ctx.fillStyle = shade(u.armyColor || col, 0.45); /* ядро — приглушённый оттенок армии */
             ctx.beginPath();
             ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
             ctx.fill();
+            const lw = Math.max(0.8, radius * 0.3);
+            ctx.lineWidth = lw;
+            ctx.strokeStyle = col; /* контур — полный цвет стороны */
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, radius + lw / 2, 0, Math.PI * 2); /* кольцо снаружи ядра */
+            ctx.stroke();
         }
         ctx.globalAlpha = 1;
         if (selection.size) {
@@ -525,21 +576,35 @@
                 ctx.stroke();
             }
         }
+        if (marquee) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(234, 246, 255, .08)';
+            ctx.strokeStyle = 'rgba(234, 246, 255, .7)';
+            ctx.setLineDash([4, 3]);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.rect(Math.min(marquee.x0, marquee.x1), Math.min(marquee.y0, marquee.y1),
+                     Math.abs(marquee.x1 - marquee.x0), Math.abs(marquee.y1 - marquee.y0));
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+        }
     }
 
     /* ---------- КАНАВС: ВЫДЕЛЕНИЕ ЮНИТОВ И КНОПКА «УБИТЬ» ---------- */
 
-    /* Клик ЛКМ — выделить одного юнита; Shift+ЛКМ — добавить/снять из выделения;
-       клик по пустому месту без Shift — снять всё выделение. */
-    canvas.addEventListener('click', e => {
-        if (!result || e.button !== 0)
-            return;
+    /* Выделение: ЛКМ — один юнит; Shift+ЛКМ — добавить/снять; протягивание ЛКМ — рамкой,
+       Shift+рамка — добавить к уже выделенным; клик по пустому месту без Shift — снять всё. */
+    let marquee = null; /* {x0, y0, x1, y1, shift} — рамка во время протягивания */
+    const canvasXY = e => {
         const r = canvas.getBoundingClientRect();
-        const x = (e.clientX - r.left) * (canvas.width / r.width);
-        const y = (e.clientY - r.top) * (canvas.height / r.height);
+        return {x: (e.clientX - r.left) * (canvas.width / r.width),
+                y: (e.clientY - r.top) * (canvas.height / r.height)};
+    };
+    const unitRadius = () => result.units.length > 2500 ? 2.2 : result.units.length > 800 ? 3 : 4;
+    const hitUnit = (x, y) => {
         const pos = layoutPositions(result.units, fullResult.sides);
-        const radius = result.units.length > 2500 ? 2.2 : result.units.length > 800 ? 3 : 4;
-        const tol = radius + 4;
+        const tol = unitRadius() + 4;
         let best = -1, bestD = Infinity;
         for (let i = 0; i < result.units.length; i++) {
             const u = result.units[i];
@@ -551,17 +616,66 @@
                 bestD = d;
             }
         }
-        if (best < 0) {
-            if (!e.shiftKey)
+        return best;
+    };
+    const unitsInRect = q => {
+        const x0 = Math.min(q.x0, q.x1), x1 = Math.max(q.x0, q.x1);
+        const y0 = Math.min(q.y0, q.y1), y1 = Math.max(q.y0, q.y1);
+        const pos = layoutPositions(result.units, fullResult.sides);
+        const radius = unitRadius();
+        const picked = new Set();
+        for (let i = 0; i < result.units.length; i++) {
+            const u = result.units[i];
+            if (u.dead || u.escaped)
+                continue;
+            const pt = pos[i];
+            if (pt.x >= x0 - radius && pt.x <= x1 + radius && pt.y >= y0 - radius && pt.y <= y1 + radius)
+                picked.add(i);
+        }
+        return picked;
+    };
+    canvas.addEventListener('mousedown', e => {
+        if (!result || e.button !== 0)
+            return;
+        const {x, y} = canvasXY(e);
+        marquee = {x0: x, y0: y, x1: x, y1: y, shift: e.shiftKey};
+        e.preventDefault();
+    });
+    window.addEventListener('mousemove', e => {
+        if (!marquee)
+            return;
+        const {x, y} = canvasXY(e);
+        marquee.x1 = Math.max(0, Math.min(canvas.width, x));
+        marquee.y1 = Math.max(0, Math.min(canvas.height, y));
+        draw(result.completedRounds, 1);
+    });
+    window.addEventListener('mouseup', e => {
+        if (!marquee || e.button !== 0)
+            return;
+        const q = marquee;
+        marquee = null;
+        if (Math.hypot(q.x1 - q.x0, q.y1 - q.y0) < 4) {
+            /* сдвиг меньше порога — обычный клик: выделить одного юнита */
+            const {x, y} = canvasXY(e);
+            const best = hitUnit(x, y);
+            if (best < 0) {
+                if (!q.shift)
+                    selection.clear();
+            } else if (q.shift) {
+                if (selection.has(best))
+                    selection.delete(best);
+                else
+                    selection.add(best);
+            } else {
                 selection.clear();
-        } else if (e.shiftKey) {
-            if (selection.has(best))
-                selection.delete(best);
-            else
                 selection.add(best);
+            }
         } else {
-            selection.clear();
-            selection.add(best);
+            const picked = unitsInRect(q);
+            if (!q.shift)
+                selection.clear();
+            for (const i of picked)
+                selection.add(i);
         }
         syncControls();
         draw(result.completedRounds, 1);
@@ -645,21 +759,26 @@
 
     let territory = {sideId: null, sideName: '', color: '', psi: null};
 
+    /* Отладка из консоли: все броски Пси-защиты последней активации. */
+    __tactsim.psiRolls = () => {
+        const last = fullResult && fullResult.psi && fullResult.psi.last;
+        return last ? last.rolls || [] : [];
+    };
+
     function territoryStatus() {
         if (!territory.sideId)
             return '';
         const last = fullResult.psi && fullResult.psi.last;
         let note = 'Расширение территории: ' + territory.sideName + ' · Пси-атака ' + territory.psi;
-        if (last && last.rolls) {
-            const parts = [];
-            for (const s of fullResult.sides) {
-                const r = last.rolls[s.id];
-                if (!r || (!r.passed && !r.failed))
-                    continue;
-                parts.push(s.name + ': провалили ' + r.failed + ' из ' + (r.passed + r.failed) + ' юнитов');
-            }
-            if (parts.length)
-                note += ' · ' + parts.join(', ');
+        if (last && last.failed.length) {
+            const names = last.failed
+                .map(id => {
+                    const s = fullResult.sides.find(x => x.id === id) || {};
+                    const c = last.counts[id] || {passed: 0, failed: 0};
+                    return s.name + ': ' + c.failed + ' из ' + (c.passed + c.failed);
+                })
+                .filter(Boolean);
+            note += ' · провалили защиту: ' + names.join(', ');
         }
         return note;
     }
@@ -744,16 +863,12 @@
             territory.sideName = s.name || '';
             territory.color = s.color || '';
             territory.psi = psi;
-            const parts = [];
-            for (const sid of Object.keys(res.rolls || {})) {
-                const r = res.rolls[sid];
-                if (!r.passed && !r.failed)
-                    continue;
-                const n = (fullResult.sides.find(x => x.id === sid) || {}).name || sid;
-                parts.push(n + ': провалили ' + r.failed + ' из ' + (r.passed + r.failed) + ' юнитов');
-            }
-            $('territory-result').textContent = parts.length
-                ? parts.join(', ') + ' — −5 к броскам провалившим.'
+            $('territory-result').textContent = res.failed.length
+                ? res.failed.map(id => {
+                    const s = fullResult.sides.find(x => x.id === id) || {};
+                    const c = res.counts[id] || {passed: 0, failed: 0};
+                    return s.name + ': провалили ' + c.failed + ' из ' + (c.passed + c.failed);
+                  }).join('; ') + ' — −5 провалившим.'
                 : 'Пси-защиту никто не провалил: все юниты устояли.';
             $('territory-dialog').close();
             complete();
@@ -826,15 +941,17 @@
     }
 
     function animateLatest() {
-        const start = performance.now();
-        const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 750;
+        /* Длительность растёт с числом выстрелов и делится на скорость из бегунка */
+        animState = {start: performance.now(), duration: animDuration(), active: true};
         function tick(now) {
-            const p = duration ? Math.min(1, (now - start) / duration) : 1;
+            const p = animState.duration ? Math.min(1, (now - animState.start) / animState.duration) : 1;
             draw(result.completedRounds, p);
             if (p < 1)
                 frame = requestAnimationFrame(tick);
-            else
+            else {
+                animState.active = false;
                 complete();
+            }
         }
         frame = requestAnimationFrame(tick);
     }
@@ -891,6 +1008,29 @@
             requestAnimationFrame(chunk);
         }
         requestAnimationFrame(chunk);
+    }
+
+    /* Бегунок скорости анимации: живое применение без скачка прогресса */
+    const speedInput = $('anim-speed');
+    const speedLabel = $('anim-speed-value');
+    if (speedInput) {
+        speedInput.value = String(animSpeed);
+        speedLabel.textContent = '×' + animSpeed;
+        speedInput.addEventListener('input', () => {
+            animSpeed = parseFloat(speedInput.value) || 1;
+            speedLabel.textContent = '×' + animSpeed;
+            try {
+                localStorage.setItem('tactsim-anim-speed', String(animSpeed));
+            } catch (e) {}
+            /* перезапуск без скачка: текущий прогресс сохраняется, меняется только темп */
+            if (animState && animState.active && animState.duration) {
+                const now = performance.now();
+                const p = Math.min(1, (now - animState.start) / animState.duration);
+                const nd = animDuration();
+                animState.start = now - p * nd;
+                animState.duration = nd;
+            }
+        });
     }
 
     $('round-prev').onclick = () => selectRound(Math.max(0, result.completedRounds - 1));
