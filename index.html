@@ -50,16 +50,25 @@
       <div id="battle-scoreboard"></div>
       <div id="battle-round-status">Раунд 0 · бой продолжается</div>
       <div class="playback-controls">
-        <button id="round-prev" class="ghost-btn" type="button">← Предыдущий</button>
-        <button id="round-next" class="ghost-btn" type="button">Следующий →</button>
-        <button id="round-extend" class="primary-btn" type="button">Проиграть следующий раунд</button>
-        <button id="battle-full" class="primary-btn" type="button">Симулировать полное сражение</button>
+        <div class="pc-left">
+          <div class="pc-row">
+            <button id="round-prev" class="ghost-btn" type="button">← Предыдущий</button>
+            <button id="round-next" class="ghost-btn" type="button">Следующий →</button>
+            <button id="round-extend" class="primary-btn" type="button">Проиграть следующий раунд</button>
+          </div>
+          <div class="pc-row">
+            <button id="battle-again" class="ghost-btn" type="button">Вернуться к расстановке</button>
+            <label class="speed-control">Скорость
+              <input type="range" id="anim-speed" min="0.1" max="4" step="0.1" value="1">
+              <span id="anim-speed-value">×1</span>
+            </label>
+          </div>
+        </div>
+        <div class="finish-col">
+          <button id="battle-full" class="primary-btn" type="button">Симулировать полное сражение</button>
+          <button id="battle-end" class="ghost-btn" type="button" disabled>Завершить сражение</button>
+        </div>
         <button id="battle-kill" class="btn-danger" type="button">Убить</button>
-        <button id="battle-again" class="ghost-btn" type="button">Вернуться к расстановке</button>
-        <label class="speed-control">Скорость
-          <input type="range" id="anim-speed" min="0.1" max="4" step="0.1" value="1">
-          <span id="anim-speed-value">×1</span>
-        </label>
       </div>
       <div id="battle-log"></div>
     </section>
@@ -78,7 +87,7 @@
     <button type="button" id="type-add" class="primary-btn">＋ Добавить тип солдат</button>
     <p id="army-error" class="army-error"></p>
     <div class="dialog-actions">
-      <button type="submit" value="cancel" class="ghost-btn">Отмена</button>
+      <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Отмена</button>
       <button type="submit" value="save" class="primary-btn" id="army-save">Сохранить</button>
     </div>
   </form>

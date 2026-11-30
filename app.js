@@ -22,6 +22,7 @@
     let autoRunning = false;
     let selection = new Set();
     let manualLog = []; /* ручные убой: {round, killsBy: {sideId: n}} */
+    let armiesLocked = false; /* панель армий заблокирована на время боя */
     window.__tactsim = {}; /* отладочный доступ из консоли */
 
     let animSpeed = 1; /* множитель скорости анимации из бегунка */
@@ -69,7 +70,7 @@
 
     function armyCard(a) {
         const card = node('div', null, 'army-card');
-        card.draggable = true;
+        card.draggable = !armiesLocked;
         card.dataset.armyId = a.id;
         card.style.setProperty('--army-color', a.color || '#70dae8');
         const head = node('div', null, 'army-card-head');
@@ -78,11 +79,17 @@
         const edit = node('button', '✎', 'icon-btn small');
         edit.type = 'button';
         edit.setAttribute('aria-label', 'Редактировать армию ' + a.name);
-        edit.onclick = () => openArmyDialog(a);
+        edit.onclick = () => {
+            if (armiesLocked)
+                return;
+            openArmyDialog(a);
+        };
         const del = node('button', '×', 'icon-btn small');
         del.type = 'button';
         del.setAttribute('aria-label', 'Удалить армию ' + a.name);
         del.onclick = () => {
+            if (armiesLocked)
+                return;
             if (!confirm('Удалить армию «' + a.name + '»?'))
                 return;
             armies = armies.filter(x => String(x.id) !== String(a.id));
@@ -107,10 +114,20 @@
             const select = node('select');
             select.setAttribute('aria-label', 'Сторона для армии ' + a.name);
             select.append(new Option('Не участвует', ''), ...sides.map(s => new Option(s.name, s.id)));
-            select.onchange = () => assign(a.id, select.value);
+            select.onchange = () => {
+                if (armiesLocked)
+                    return;
+                assign(a.id, select.value);
+            };
             card.append(select);
         }
-        card.ondragstart = e => e.dataTransfer.setData('text/plain', String(a.id));
+        card.ondragstart = e => {
+            if (armiesLocked) {
+                e.preventDefault();
+                return;
+            }
+            e.dataTransfer.setData('text/plain', String(a.id));
+        };
         return card;
     }
 
@@ -121,6 +138,54 @@
             return;
         }
         list.replaceChildren(...armies.map(armyCard));
+    }
+
+    /* Блокировка панели армий на время боя: карточки видны, интерактивы выключены */
+    function setArmiesLocked(locked) {
+        armiesLocked = locked;
+        const panel = document.querySelector('.army-panel');
+        if (!panel)
+            return;
+        panel.classList.toggle('locked', locked);
+        /* Полный проход в обе стороны: снятие блокировки обязано вернуть disabled=false
+           всем статическим кнопкам панели — они живут вне пересобираемого #army-list */
+        panel.querySelectorAll('button, select, input').forEach(el => {
+            el.disabled = locked;
+        });
+        panel.querySelectorAll('.army-card').forEach(el => {
+            el.draggable = !locked;
+        });
+        /* Непрозрачный бейдж поверх кнопки «Создать армию»: читается на собственном
+           фоне, позиция берётся из фактической геометрии кнопки при каждой блокировке */
+        let badge = panel.querySelector('.lock-badge');
+        if (locked) {
+            const btn = $('army-add');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.className = 'lock-badge';
+                const t = document.createElement('span');
+                t.className = 'lb-title';
+                t.textContent = '⚔ Идёт сражение';
+                const h = document.createElement('span');
+                h.className = 'lb-hint';
+                h.textContent = 'Недоступно до возврата к расстановке';
+                badge.append(t, h);
+                panel.appendChild(badge);
+            }
+            if (btn) {
+                const r = btn.getBoundingClientRect(), pr = panel.getBoundingClientRect();
+                badge.style.top = (r.top - pr.top) + 'px';
+                badge.style.left = (r.left - pr.left) + 'px';
+                badge.style.width = r.width + 'px';
+            }
+        } else if (badge) {
+            badge.remove();
+        }
+        if (!locked) {
+            /* пересборка карточек и сторон восстанавливает исходные состояния элементов */
+            renderArmies();
+            renderSides();
+        }
     }
 
     /* ---------- ДИАЛОГ АРМИИ: ТИПЫ СОЛДАТ ---------- */
@@ -435,6 +500,7 @@
             $('battle-playback').hidden = false;
             selection.clear();
             complete();
+            setArmiesLocked(true);
         } catch (e) {
             $('battle-error').textContent = e.message;
         }
@@ -908,12 +974,69 @@
             body.append(wrap);
         }
         if (result.finished)
-            body.append(node('p', result.winnerId ? 'Итог: ' + result.winnerName + ' удерживает поле.' : 'Итог: ничья — поле не удержал никто.'));
+            body.append(summaryBlock());
         tail.append(body);
         log.append(tail);
         const viewed = body.querySelector('[data-round="' + result.completedRounds + '"]');
         if (viewed)
             viewed.scrollIntoView({block: 'nearest'});
+    }
+
+    function summaryBlock() {
+        const wrap = node('div', null, 'log-final');
+        wrap.append(node('p', '⚔ ИТОГИ СРАЖЕНИЯ', 'lf-title'));
+        wrap.append(node('p', result.winnerId
+            ? 'Победитель: ' + result.winnerName + ' — противники уничтожены или бежали.'
+            : 'Победитель не определён — поле не удержано.', 'lf-winner'));
+        const initialHp = fullResult.snapshots.length ? fullResult.snapshots[0].hp : null;
+        let manualTotal = 0;
+        for (const e of manualLog)
+            for (const n of Object.values(e.killsBy))
+                manualTotal += n;
+        for (const s of fullResult.sides) {
+            const kills = fullResult.log.reduce((n, e) => n + ((e.killsBy && e.killsBy[s.id]) || 0), 0);
+            let dead = 0, escaped = 0, wounded = 0;
+            for (let i = 0; i < fullResult.units.length; i++) {
+                const u = fullResult.units[i];
+                if (u.sideId !== s.id)
+                    continue;
+                if (u.dead) {
+                    dead++;
+                    continue;
+                }
+                if (u.escaped)
+                    escaped++;
+                /* ранен: жив и текущее HP ниже начального из снапшота раунда 0
+                   (считаются и сбежавшие — они тоже среди выживших) */
+                const init = initialHp ? initialHp[i] : u.hp;
+                if (u.hp < init)
+                    wounded++;
+            }
+            const survivors = fullResult.units.filter(u => u.sideId === s.id && !u.dead).length;
+            const row = node('div', null, 'lf-side');
+            row.style.setProperty('--side-color', s.color || '#70dae8');
+            row.append(node('p', s.name, 'lf-name'));
+            row.append(node('p', 'Убито противников: ' + kills + ' · потеряно: ' + dead, 'lf-line'));
+            row.append(node('p', 'Выживших: ' + survivors + ' · из них ранено: ' + wounded, 'lf-line'));
+            wrap.append(row);
+        }
+        if (manualTotal)
+            wrap.append(node('p', 'Убито вручную: ' + manualTotal + ' — учтено в потерях сторон, победителю не отнесено.', 'lf-manual'));
+        return wrap;
+    }
+
+    /* Досрочное завершение: победитель — сторона с наибольшим числом живых на поле */
+    function endBattle() {
+        if (!fullResult || autoRunning || fullResult.finished)
+            return;
+        const standingCount = s => fullResult.units.filter(u => u.sideId === s.id && !u.dead && !u.escaped).length;
+        const sorted = [...fullResult.sides].sort((a, b) => standingCount(b) - standingCount(a));
+        const winner = sorted.length && standingCount(sorted[0]) > standingCount(sorted[1] || sorted[0]) ? sorted[0] : null;
+        fullResult.finished = true;
+        fullResult.winnerId = winner ? winner.id : null;
+        fullResult.winnerName = winner ? winner.name : 'Ничья';
+        result = fullResult;
+        complete();
     }
 
     function syncControls() {
@@ -922,6 +1045,7 @@
         $('round-extend').disabled = autoRunning || fullResult.finished;
         $('battle-full').disabled = fullResult.finished;
         $('battle-full').textContent = autoRunning ? 'Остановить расчёт' : 'Симулировать полное сражение';
+        $('battle-end').disabled = autoRunning || fullResult.finished;
         $('battle-kill').disabled = autoRunning || fullResult.finished || !selection.size;
         $('battle-kill').textContent = selection.size ? 'Убить (' + selection.size + ')' : 'Убить';
         territorySync();
@@ -1038,6 +1162,7 @@
     $('round-extend').onclick = () => advanceRound(true);
     $('battle-full').onclick = fullBattle;
     $('battle-kill').onclick = killSelected;
+    $('battle-end').onclick = endBattle;
     $('battle-again').onclick = () => {
         autoRunning = false;
         cancelAnimationFrame(frame);
@@ -1046,7 +1171,26 @@
         $('battle-playback').hidden = true;
         $('battle-setup').hidden = false;
         $('battle-error').textContent = '';
+        setArmiesLocked(false);
     };
+
+    /* Закрытие диалогов по клику по фону. Клик по подложке попадает на сам элемент dialog.
+       Мазок через границу окна (mousedown на фоне, mouseup внутри или наоборот) даёт click
+       на dialog с координатами ВНУТРИ окна, поэтому точка клика сверяется с прямоугольником. */
+    for (const dlgId of ['army-dialog', 'territory-dialog']) {
+        const dlg = $(dlgId);
+        if (!dlg)
+            continue;
+        dlg.addEventListener('click', e => {
+            if (e.target !== dlg)
+                return;
+            const r = dlg.getBoundingClientRect();
+            const inside = e.clientX >= r.left && e.clientX <= r.right &&
+                e.clientY >= r.top && e.clientY <= r.bottom;
+            if (!inside)
+                dlg.close();
+        });
+    }
 
     /* ---------- СТАРТ ---------- */
     initSides();

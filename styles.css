@@ -282,7 +282,34 @@ select{
     letter-spacing:1px;
     color:var(--gold);
 }
-.playback-controls{display:flex;flex-wrap:wrap;gap:8px}
+.playback-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}
+/* Левый стек управления: строка навигации раундов + строка возврата и скорости */
+.pc-left{display:flex;flex-direction:column;gap:8px}
+.pc-row{display:flex;gap:8px;align-items:center}
+/* Бегунок скорости прижат к правому краю своей строки — под концом «Проиграть следующий раунд» */
+.pc-row:last-child .speed-control{margin-left:auto}
+/* ---------- Бегунок скорости анимации ---------- */
+.speed-control{
+    display:inline-flex;
+    align-items:center;
+    gap:8px;
+    font-size:12px;
+    color:var(--muted);
+    cursor:pointer;
+    white-space:nowrap;
+}
+#anim-speed{
+    width:140px;
+    accent-color:var(--cyan);
+    cursor:pointer;
+}
+#anim-speed-value{
+    font-family:'SFMono-Regular',Consolas,monospace;
+    font-size:11px;
+    color:var(--gold);
+    min-width:30px;
+    text-align:right;
+}
 #battle-log details{
     border:1px solid var(--line);
     border-radius:4px;
@@ -380,3 +407,95 @@ dialog#army-dialog{
 .territory-dice label{flex:1}
 .territory-result{font-size:12px;color:var(--gold)}
 .territory-actions{display:flex;gap:8px;justify-content:flex-end}
+
+/* ---------- Блокировка панели армий на время боя ---------- */
+.army-panel{
+    position:relative;
+}
+.army-panel.locked::after{
+    content:'';
+    position:absolute;
+    inset:0;
+    z-index:5;
+    background:rgba(7,12,18,.58);
+    cursor:not-allowed;
+}
+
+/* ---------- Блокировка: непрозрачный бейдж на месте кнопки «Создать армию» ---------- */
+.lock-badge{
+    position:absolute;
+    z-index:6;
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    background:var(--panel-raised);
+    border:1px solid var(--gold);
+    border-left:4px solid var(--gold);
+    border-radius:4px;
+    padding:8px 10px;
+    box-shadow:0 8px 24px #000a;
+    pointer-events:none;
+}
+.lb-title{
+    font-weight:700;
+    color:var(--ink);
+    font-size:13px;
+    letter-spacing:.4px;
+}
+.lb-hint{
+    color:var(--muted);
+    font-size:11px;
+    line-height:1.4;
+}
+
+/* ---------- «Завершить сражение» — ровно под «Симулировать полное сражение» ---------- */
+.finish-col{
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    align-items:stretch;
+}
+.finish-col > button{width:100%}
+
+/* ---------- Итоги сражения в журнале ---------- */
+.log-final{
+    margin-top:10px;
+    padding:12px 14px;
+    background:#0d1822;
+    border:1px solid var(--gold);
+    border-radius:4px;
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+}
+.log-final .lf-title{
+    font-weight:700;
+    letter-spacing:2px;
+    color:var(--gold);
+    font-size:13px;
+}
+.log-final .lf-winner{
+    color:var(--ink);
+    font-size:12px;
+}
+.lf-side{
+    border-left:3px solid var(--side-color,#70dae8);
+    padding:4px 0 4px 10px;
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+}
+.lf-side .lf-name{
+    font-weight:600;
+    color:var(--ink);
+    font-size:12px;
+}
+.lf-side .lf-line{
+    color:var(--muted);
+    font-size:11px;
+    font-family:'SFMono-Regular',Consolas,monospace;
+}
+.lf-manual{
+    color:var(--gold);
+    font-size:11px;
+}
