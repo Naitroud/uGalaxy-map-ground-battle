@@ -21,7 +21,8 @@
     let frame = 0;
     let autoRunning = false;
     let selection = new Set();
-    let manualLog = []; /* ручные убой: {round, killsBy: {sideId: n}} */
+    let manualLog = []; /* ручные убой: {round, seq, killsBy: {sideId: n}} */
+    let actionSeq = 0; /* сквозная нумерация действий между раундами */
     let armiesLocked = false; /* панель армий заблокирована на время боя */
     window.__tactsim = {}; /* отладочный доступ из консоли */
 
@@ -569,7 +570,7 @@
         return 'rgb(' + r + ',' + g + ',' + b + ')';
     }
 
-    function draw(round, p) {
+        function draw(round, p) {
         if (!result)
             return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -622,10 +623,11 @@
             ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
             ctx.fill();
             const lw = Math.max(0.8, radius * 0.3);
+            const gap = 1; /* зазор между ядром и обводкой */
             ctx.lineWidth = lw;
             ctx.strokeStyle = col; /* контур — полный цвет стороны */
             ctx.beginPath();
-            ctx.arc(pt.x, pt.y, radius + lw / 2, 0, Math.PI * 2); /* кольцо снаружи ядра */
+            ctx.arc(pt.x, pt.y, radius + gap + lw / 2, 0, Math.PI * 2); /* кольцо с зазором от ядра */
             ctx.stroke();
         }
         ctx.globalAlpha = 1;
@@ -782,6 +784,41 @@
             return;
         }
         const skipped = selection.size - targets.length;
+        /* Жертвы по сторонам. */
+        const victimsBySide = {};
+        for (const i of targets) {
+            const u = fullResult.units[i];
+            victimsBySide[u.sideId] = (victimsBySide[u.sideId] || 0) + 1;
+        }
+        /* Атрибуция: две стороны — убийства автоматически противной стороне;
+           три и более — диалог выбора стороны-убийцы, отмена прерывает действие. */
+        let attributions;
+        if (fullResult.sides.length <= 2) {
+            attributions = [];
+            for (const s of fullResult.sides) {
+                const n = victimsBySide[s.id];
+                if (!n)
+                    continue;
+                const killer = fullResult.sides.find(x => x.id !== s.id);
+                if (!killer)
+                    continue;
+                attributions.push({killerId: killer.id, victims: [{id: s.id, n}]});
+            }
+        } else {
+            openAttributionDialog(victimsBySide, chosen => {
+                if (!chosen)
+                    return; /* отмена: выделение и юниты не тронуты */
+                applyManualKill(targets, [{killerId: chosen,
+                    victims: fullResult.sides.filter(s => victimsBySide[s.id])
+                        .map(s => ({id: s.id, n: victimsBySide[s.id]}))}], skipped);
+            });
+            return;
+        }
+        applyManualKill(targets, attributions, skipped);
+    }
+
+    /* Применение ручных убийств с уже решённой атрибуцией. */
+    function applyManualKill(targets, attributions, skipped) {
         for (const i of targets) {
             fullResult.units[i].hp = 0;
             fullResult.units[i].dead = true;
@@ -802,23 +839,71 @@
             fullResult.winnerId = standing[0] ? standing[0].id : null;
             fullResult.winnerName = standing[0] ? standing[0].name : 'Ничья';
         }
-        const manualBySide = {};
-        for (const i of targets) {
-            const u = fullResult.units[i];
-            manualBySide[u.sideId] = (manualBySide[u.sideId] || 0) + 1;
+        /* Одна запись журнала на сторону-убийцу, со своим seq — хронология действий. */
+        for (const at of attributions) {
+            const killsBy = {};
+            for (const v of at.victims)
+                killsBy[v.id] = (killsBy[v.id] || 0) + v.n;
+            manualLog.push({round: fullResult.completedRounds, seq: ++actionSeq,
+                killerId: at.killerId, killsBy});
         }
-        let manualEntry = manualLog.find(e => e.round === fullResult.completedRounds);
-        if (!manualEntry) {
-            manualEntry = {round: fullResult.completedRounds, killsBy: {}};
-            manualLog.push(manualEntry);
-        }
-        for (const [sid, n] of Object.entries(manualBySide))
-            manualEntry.killsBy[sid] = (manualEntry.killsBy[sid] || 0) + n;
         selection.clear();
         result = fullResult;
         complete();
-        if (!fullResult.finished)
-            $('battle-round-status').textContent += ' · убито вручную: ' + targets.length + (skipped ? ' (ещё ' + skipped + ' вне боя — не убиты)' : '');
+        if (!fullResult.finished) {
+            let note = ' · убито вручную: ' + targets.length;
+            if (attributions.length === 1) {
+                const killer = fullResult.sides.find(s => s.id === attributions[0].killerId);
+                if (killer)
+                    note += ' → «' + killer.name + '»';
+            }
+            if (skipped)
+                note += ' (ещё ' + skipped + ' вне боя — не убиты)';
+            $('battle-round-status').textContent += note;
+        }
+    }
+
+    /* Диалог атрибуции для трёх и более сторон: кому приписать убийства этого нажатия. */
+    function openAttributionDialog(victimsBySide, onChoose) {
+        const total = Object.values(victimsBySide).reduce((a, b) => a + b, 0);
+        const parts = fullResult.sides.filter(s => victimsBySide[s.id])
+            .map(s => '«' + s.name + '» — ' + victimsBySide[s.id]).join(', ');
+        let dlg = $('attrib-dialog');
+        if (!dlg) {
+            dlg = document.createElement('dialog');
+            dlg.id = 'attrib-dialog';
+            document.body.append(dlg);
+            dlg.addEventListener('click', e => { /* закрытие по фону — как в остальных диалогах */
+                if (e.target !== dlg)
+                    return;
+                const r = dlg.getBoundingClientRect();
+                const inside = e.clientX >= r.left && e.clientX <= r.right &&
+                    e.clientY >= r.top && e.clientY <= r.bottom;
+                if (!inside)
+                    dlg.close();
+            });
+        }
+        dlg.innerHTML = '<h2>Кому приписать убийства</h2>' +
+            '<p class="attrib-note">Убито юнитов: ' + total + (parts ? ' (' + parts + ')' : '') + '</p>' +
+            '<div class="attrib-list"></div>' +
+            '<div class="dialog-actions"><button type="button" class="attrib-cancel">Отмена</button></div>';
+        const list = dlg.querySelector('.attrib-list');
+        for (const s of fullResult.sides) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'attrib-side-btn';
+            const dot = document.createElement('span');
+            dot.className = 'attrib-dot';
+            dot.style.background = s.color || '#70dae8';
+            b.append(dot, document.createTextNode(s.name));
+            b.onclick = () => {
+                dlg.close();
+                onChoose(s.id);
+            };
+            list.append(b);
+        }
+        dlg.querySelector('.attrib-cancel').onclick = () => dlg.close();
+        dlg.showModal(); /* Esc закрывает диалог — действие отменяется */
     }
 
     /* ---------- РАСШИРЕНИЕ ТЕРРИТОРИИ ---------- */
@@ -876,9 +961,11 @@
     }
 
     function territoryReset() {
-        if (fullResult && fullResult.psi) {
-            fullResult.psi.activeSide = null;
-            fullResult.psi.mods = {};
+        if (fullResult) {
+            ENGINE.applyTerritory(fullResult, null); /* снятие фиксируется в psiEvents журнала */
+            for (const ev of fullResult.psiEvents)
+                if (ev.seq == null)
+                    ev.seq = ++actionSeq;
         }
         territory = {sideId: null, sideName: '', color: '', psi: null};
         territorySync();
@@ -924,6 +1011,9 @@
         }
         try {
             const res = ENGINE.applyTerritory(fullResult, $('territory-side').value, psi);
+            for (const ev of fullResult.psiEvents)
+                if (ev.seq == null)
+                    ev.seq = ++actionSeq; /* штампуем и попутное «отключено» при смене стороны */
             const s = fullResult.sides.find(x => x.id === $('territory-side').value) || {};
             territory.sideId = s.id;
             territory.sideName = s.name || '';
@@ -945,6 +1035,130 @@
 
     /* ---------- ПРОИГРЫВАНИЕ ---------- */
 
+    /* Текстовый журнал: те же данные, что рисует renderLog, но строками.
+       Используется кнопкой «Скачать журнал». */
+    function buildLogText() {
+        const lines = [];
+        lines.push('ТАКТИЧЕСКИЙ СИМУЛЯТОР — ЖУРНАЛ РАУНДОВ');
+        lines.push('Дата: ' + new Date().toLocaleString('ru-RU'));
+        lines.push('Зерно генератора: ' + fullResult.seed);
+        lines.push('Подтверждаемые криты: ' + (fullResult.rules.critsEnabled ? 'включены' : 'выключены'));
+        for (const s of fullResult.sides)
+            lines.push('  ' + s.name + ' — солдат в бою: ' + fullResult.units.filter(u => u.sideId === s.id).length);
+        lines.push('');
+        const evByRound = {};
+        for (const ev of (fullResult.psiEvents || []))
+            if (ev.round <= result.completedRounds)
+                (evByRound[ev.round] = evByRound[ev.round] || []).push(ev);
+        let any = false;
+        for (let r = 0; r <= result.completedRounds; r++) {
+            const evs = evByRound[r] || [];
+            const entry = r >= 1 ? fullResult.log[r - 1] : null;
+            const manuals = manualLog.filter(e => e.round === r);
+            if (!evs.length && !entry && !manuals.length)
+                continue;
+            any = true;
+            lines.push('РАУНД ' + r);
+            if (entry) {
+                for (const s of fullResult.sides) {
+                    const hits = entry.hitsBy ? (entry.hitsBy[s.id] || 0) : entry.hits;
+                    const kills = entry.killsBy ? (entry.killsBy[s.id] || 0) : 0;
+                    lines.push('  ' + s.name + ' — попаданий ' + hits + ' — убито противников ' + kills);
+                }
+            }
+            const items = [];
+            for (const ev of evs)
+                items.push({seq: ev.seq == null ? 0 : ev.seq, kind: 'psi', ev});
+            for (const mn of manuals)
+                items.push({seq: mn.seq == null ? 0 : mn.seq, kind: 'manual', manual: mn});
+            items.sort((a, b) => a.seq - b.seq);
+            for (const it of items) {
+                if (it.kind === 'psi') {
+                    const ev = it.ev;
+                    if (ev.kind === 'activate') {
+                        const parts = [];
+                        for (const s of fullResult.sides) {
+                            const c = ev.counts && ev.counts[s.id];
+                            if (c && c.failed)
+                                parts.push(s.name + ' — ' + c.failed + ' из ' + (c.passed + c.failed));
+                        }
+                        lines.push('  «' + ev.sideName + '» — Расширение территории активировано · Пси-атака ' + ev.psi +
+                            (parts.length ? ' · провалили Пси-защиту: ' + parts.join('; ') + ' — −5 провалившим' : ' · Пси-защиту никто не провалил'));
+                    } else
+                        lines.push('  «' + (ev.sideName || '—') + '» — Расширение территории отключено: бонус и дебафы сняты');
+                } else {
+                    const killer = fullResult.sides.find(x => x.id === it.manual.killerId);
+                    const victims = fullResult.sides.filter(s => it.manual.killsBy[s.id])
+                        .map(s => '«' + s.name + '» — ' + it.manual.killsBy[s.id]).join(', ');
+                    lines.push('  убито вручную (' + victims + ') — приписано «' + (killer ? killer.name : '—') + '»');
+                }
+            }
+            lines.push('');
+        }
+        if (!any)
+            lines.push('Событий пока нет.');
+        lines.push('=== ИТОГИ СРАЖЕНИЯ ===');
+        lines.push(result.winnerId
+            ? 'Победитель: ' + result.winnerName + ' — противники уничтожены или бежали.'
+            : 'Победитель не определён — поле не удержано.');
+        const initialHp = fullResult.snapshots.length ? fullResult.snapshots[0].hp : null;
+        const manualByKiller = {};
+        let manualTotal = 0;
+        for (const e of manualLog) {
+            let sub = 0;
+            for (const n of Object.values(e.killsBy))
+                sub += n;
+            manualByKiller[e.killerId] = (manualByKiller[e.killerId] || 0) + sub;
+            manualTotal += sub;
+        }
+        for (const s of fullResult.sides) {
+            const kills = fullResult.log.reduce((n, e) => n + ((e.killsBy && e.killsBy[s.id]) || 0), 0);
+            let dead = 0, escaped = 0, wounded = 0;
+            for (let i = 0; i < fullResult.units.length; i++) {
+                const u = fullResult.units[i];
+                if (u.sideId !== s.id)
+                    continue;
+                if (u.dead) {
+                    dead++;
+                    continue;
+                }
+                if (u.escaped)
+                    escaped++;
+                const init = initialHp ? initialHp[i] : u.hp;
+                if (u.hp < init)
+                    wounded++;
+            }
+            const survivors = fullResult.units.filter(u => u.sideId === s.id && !u.dead).length;
+            const manualKills = manualByKiller[s.id] || 0;
+            lines.push('  ' + s.name + ': убито противников ' + (kills + manualKills) +
+                (manualKills ? ' (в том числе вручную: ' + manualKills + ')' : '') +
+                ' · потеряно: ' + dead);
+            lines.push('  Выживших: ' + survivors + ' · из них ранено: ' + wounded +
+                (escaped ? ' · сбежало: ' + escaped : ''));
+        }
+        if (manualTotal)
+            lines.push('Убито вручную: ' + manualTotal + ' — приписано сторонам-убийцам и включено в счёт убийств.');
+        return lines.join('\r\n');
+    }
+
+    /* Скачивание журнала: Blob + временная ссылка, BOM для читаемости в Блокноте. */
+    function downloadLog() {
+        if (!fullResult || !result)
+            return;
+        const blob = new Blob(['\uFEFF' + buildLogText()], {type: 'text/plain;charset=utf-8'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const d = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        a.download = 'журнал_раундов_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+            '_' + pad(d.getHours()) + '-' + pad(d.getMinutes()) + '.txt';
+        a.href = url;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     function renderLog() {
         const board = $('battle-scoreboard');
         board.replaceChildren(...result.scores.map(s => node('div', s.name + ' · ' + s.alive + ' солдат на поле · HP ' + s.hp + (s.escaped ? ' · сбежало ' + s.escaped : ''), 'score-line')));
@@ -956,21 +1170,59 @@
         tail.open = wasOpen;
         tail.append(node('summary', 'Журнал раундов'));
         const body = node('div', null, 'log-scroll');
-        for (const entry of fullResult.log.slice(0, result.completedRounds)) {
+        /* События Расширения территории и ручные убийства идут по номеру раунда,
+           на котором применены (активация до первого раунда видна сразу — раунд 0);
+           внутри блока сортируются по seq — в порядке действий пользователя. */
+        const evByRound = {};
+        for (const ev of (fullResult.psiEvents || []))
+            if (ev.round <= result.completedRounds)
+                (evByRound[ev.round] = evByRound[ev.round] || []).push(ev);
+        for (let r = 0; r <= result.completedRounds; r++) {
+            const evs = evByRound[r] || [];
+            const entry = r >= 1 ? fullResult.log[r - 1] : null;
+            const manuals = manualLog.filter(e => e.round === r);
+            if (!evs.length && !entry && !manuals.length)
+                continue;
             const wrap = node('div', null, 'log-round');
-            wrap.dataset.round = entry.round;
-            for (const s of fullResult.sides) {
-                const hits = entry.hitsBy ? (entry.hitsBy[s.id] || 0) : entry.hits;
-                const kills = entry.killsBy ? (entry.killsBy[s.id] || 0) : 0;
-                wrap.append(node('p', 'Раунд ' + entry.round + ': ' + s.name + ' — попаданий ' + hits + ' — убито противников ' + kills));
-            }
-            const manual = manualLog.find(e => e.round === entry.round);
-            if (manual)
+            wrap.dataset.round = r;
+            /* Порядок блока = хронология: сначала бой раунда, потом действия пользователя
+               (пси-события и ручные убийства) в порядке их совершения. */
+            if (entry) {
                 for (const s of fullResult.sides) {
-                    const n = manual.killsBy[s.id];
-                    if (n)
-                        wrap.append(node('p', 'Раунд ' + entry.round + ': убито вручную юнитов стороны «' + s.name + '» — ' + n, 'log-manual'));
+                    const hits = entry.hitsBy ? (entry.hitsBy[s.id] || 0) : entry.hits;
+                    const kills = entry.killsBy ? (entry.killsBy[s.id] || 0) : 0;
+                    wrap.append(node('p', 'Раунд ' + r + ': ' + s.name + ' — попаданий ' + hits + ' — убито противников ' + kills));
                 }
+            }
+            const items = [];
+            for (const ev of evs)
+                items.push({seq: ev.seq == null ? 0 : ev.seq, kind: 'psi', ev});
+            for (const mn of manuals)
+                items.push({seq: mn.seq == null ? 0 : mn.seq, kind: 'manual', manual: mn});
+            items.sort((a, b) => a.seq - b.seq);
+            for (const it of items) {
+                if (it.kind === 'psi') {
+                    const ev = it.ev;
+                    if (ev.kind === 'activate') {
+                        const parts = [];
+                        for (const s of fullResult.sides) {
+                            const c = ev.counts && ev.counts[s.id];
+                            if (c && c.failed)
+                                parts.push(s.name + ' — ' + c.failed + ' из ' + (c.passed + c.failed));
+                        }
+                        wrap.append(node('p', 'Раунд ' + r + ': «' + ev.sideName + '» — Расширение территории активировано · Пси-атака ' + ev.psi +
+                            (parts.length ? ' · провалили Пси-защиту: ' + parts.join('; ') + ' — −5 провалившим' : ' · Пси-защиту никто не провалил'),
+                            'log-psi'));
+                    } else
+                        wrap.append(node('p', 'Раунд ' + r + ': «' + (ev.sideName || '—') + '» — Расширение территории отключено: бонус и дебафы сняты', 'log-psi log-psi-off'));
+                } else {
+                    const killer = fullResult.sides.find(x => x.id === it.manual.killerId);
+                    const victims = fullResult.sides.filter(s => it.manual.killsBy[s.id])
+                        .map(s => '«' + s.name + '» — ' + it.manual.killsBy[s.id]).join(', ');
+                    wrap.append(node('p', 'Раунд ' + r + ': убито вручную (' + victims +
+                        ') — приписано «' + (killer ? killer.name : '—') + '»', 'log-manual'));
+                }
+            }
             body.append(wrap);
         }
         if (result.finished)
@@ -989,10 +1241,15 @@
             ? 'Победитель: ' + result.winnerName + ' — противники уничтожены или бежали.'
             : 'Победитель не определён — поле не удержано.', 'lf-winner'));
         const initialHp = fullResult.snapshots.length ? fullResult.snapshots[0].hp : null;
+        const manualByKiller = {};
         let manualTotal = 0;
-        for (const e of manualLog)
+        for (const e of manualLog) {
+            let sub = 0;
             for (const n of Object.values(e.killsBy))
-                manualTotal += n;
+                sub += n;
+            manualByKiller[e.killerId] = (manualByKiller[e.killerId] || 0) + sub;
+            manualTotal += sub;
+        }
         for (const s of fullResult.sides) {
             const kills = fullResult.log.reduce((n, e) => n + ((e.killsBy && e.killsBy[s.id]) || 0), 0);
             let dead = 0, escaped = 0, wounded = 0;
@@ -1016,12 +1273,21 @@
             const row = node('div', null, 'lf-side');
             row.style.setProperty('--side-color', s.color || '#70dae8');
             row.append(node('p', s.name, 'lf-name'));
-            row.append(node('p', 'Убито противников: ' + kills + ' · потеряно: ' + dead, 'lf-line'));
+            const manualKills = manualByKiller[s.id] || 0;
+            row.append(node('p', 'Убито противников: ' + (kills + manualKills) +
+                (manualKills ? ' (в том числе вручную: ' + manualKills + ')' : '') +
+                ' · потеряно: ' + dead, 'lf-line'));
             row.append(node('p', 'Выживших: ' + survivors + ' · из них ранено: ' + wounded, 'lf-line'));
             wrap.append(row);
         }
         if (manualTotal)
-            wrap.append(node('p', 'Убито вручную: ' + manualTotal + ' — учтено в потерях сторон, победителю не отнесено.', 'lf-manual'));
+            wrap.append(node('p', 'Убито вручную: ' + manualTotal + ' — приписано сторонам-убийцам и включено в счёт убийств.', 'lf-manual'));
+        if (fullResult.finished) {
+            const dl = node('button', 'Скачать журнал', 'ghost-btn log-download');
+            dl.type = 'button';
+            dl.onclick = downloadLog;
+            wrap.append(dl);
+        }
         return wrap;
     }
 

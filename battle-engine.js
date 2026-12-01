@@ -227,7 +227,8 @@
             fireLines: [],
             snapshots: [],
             scores: [],
-            psi: {activeSide: null, mods: {}, last: null}
+            psi: {activeSide: null, mods: {}, last: null},
+            psiEvents: []
         };
         pushSnapshot(state, []);
         state.scores = computeScores(state);
@@ -411,6 +412,19 @@
             throw Error('Некорректное состояние боя.');
         if (!state.psi)
             state.psi = {activeSide: null, mods: {}, last: null};
+        if (!Array.isArray(state.psiEvents))
+            state.psiEvents = [];
+        /* Снятие прежнего действия (повторная активация или явное отключение) — в журнал. */
+        if (state.psi.activeSide != null || Object.keys(state.psi.mods).length) {
+            const prev = state.sides.find(s => s.id === state.psi.activeSide);
+            state.psiEvents.push({
+                round: state.completedRounds,
+                kind: 'off',
+                sideId: state.psi.activeSide,
+                sideName: prev ? prev.name : '',
+                hadDebuffs: Object.values(state.psi.mods).some(v => v < 0)
+            });
+        }
         state.psi.activeSide = null;
         state.psi.mods = {};
         if (sideId == null)
@@ -447,6 +461,14 @@
         }
         state.rngState = Math.floor(rnd() * 4294967296);
         state.psi.last = {sideId: activator.id, psi, rolls: unitRolls.slice(), counts, failed: failed.slice()};
+        state.psiEvents.push({
+            round: state.completedRounds,
+            kind: 'activate',
+            sideId: activator.id,
+            sideName: activator.name,
+            psi,
+            counts: JSON.parse(JSON.stringify(counts))
+        });
         return state.psi.last;
     }
 
