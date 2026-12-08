@@ -336,7 +336,10 @@ select{
 #battle-log .log-round p{
     margin:0 0 4px;
 }
-#battle-log .log-manual{
+#battle-log .log-hero{
+    color:var(--gold);
+}
+#battle-log .log-psi{
     color:var(--gold);
 }
 .log-psi{
@@ -529,3 +532,71 @@ dialog#army-dialog{
 .attrib-side-btn:hover{border-color:var(--cyan);color:var(--cyan)}
 .attrib-dot{width:12px;height:12px;border-radius:50%;flex:none}
 .attrib-cancel{background:var(--panel-raised);border:1px solid var(--line);border-radius:6px;padding:7px 14px;color:inherit}
+
+
+/* ---------- Героический юнит: строка редактора ---------- */
+.hero-row{
+    display:flex;
+    gap:10px;
+    align-items:center;
+    margin-top:8px;
+    padding-top:10px;
+    border-top:1px solid var(--line);
+    flex-wrap:wrap;
+}
+.hero-row label{
+    color:#bdcbd6;
+    font-size:12px;
+    cursor:pointer;
+}
+.hero-row input[type=checkbox]{accent-color:var(--gold)}
+.hero-row select:disabled{opacity:.45}
+.hero-preview{
+    width:32px;
+    height:32px;
+    flex:none;
+    border-radius:50%;
+    background:#070c12;
+    border:1px solid var(--line);
+}
+
+/* ---------- Диалог попадания по герою ---------- */
+#hero-hit-dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:20px;min-width:320px;max-width:440px}
+#hero-hit-dialog::backdrop{background:#000a}
+#hero-hit-dialog:not([open]){display:none}
+#hero-hit-dialog[open]{display:flex;flex-direction:column;gap:10px}
+#hero-hit-dialog h2{margin:0;font-size:15px;letter-spacing:1px;color:var(--gold)}
+.hero-hit-note{font-size:12.5px;color:var(--muted);margin:0}
+.hero-hit-stats{display:flex;flex-direction:column;gap:4px;border:1px solid var(--line);border-radius:6px;background:var(--panel-raised);padding:10px 12px}
+.hero-hit-stats p{margin:0;font-size:13px}
+.hero-hit-crit{color:#ff9b83}
+.hero-hit-actions{display:flex;flex-direction:column;gap:8px}
+.hero-hit-actions button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 12px;text-align:left}
+.hero-hit-actions button small{font-size:11px;font-weight:400;color:var(--muted)}
+.log-hero{color:var(--gold)}
+
+/* Цвета кнопок диалога попадания: способности — синие, «Пропустить» — серый */
+.hero-hit-actions .hero-use,
+.hero-hit-actions .hero-barrier,
+.hero-hit-actions .hero-shield{
+
+    color:#eaf3ff;
+}
+.hero-hit-actions .hero-use:hover:not(:disabled),
+.hero-hit-actions .hero-barrier:hover:not(:disabled),
+.hero-hit-actions .hero-shield:hover:not(:disabled){
+    background:#2a6fc0;
+    color:#ffffff;
+}
+.hero-hit-actions .hero-use small,
+.hero-hit-actions .hero-barrier small,
+.hero-hit-actions .hero-shield small{color:#c8ddf5}
+.hero-hit-actions .hero-skip{
+    background:#2a3440;
+    border:1px solid #46545f;
+    color:#c9d4dd;
+}
+.hero-hit-actions .hero-skip:hover:not(:disabled){
+    background:#333f4c;
+    color:#eaf3ff;
+}

@@ -9,6 +9,14 @@
      Каждая атака мультиатаки — отдельные броски атаки и защиты; цель погибла — оставшиеся атаки не тратятся.
    - Подтверждаемый крит: только максимальный бросок атаки даёт проверку подтверждения,
      шанс 5% за каждую полную пятёрку верхнего порога атаки, максимум 100%; крит бьёт сквозь защиту.
+   - Героические юниты: попадание по герою останавливает раунд — игрок решает судьбу атаки.
+     «Герой» (1 раз за бой на юнит) — отбивает все атаки по юниту до конца текущего раунда.
+     «Герой щита» (2 раза за бой на юнит) — бросок защиты заменяется верхним порогом защиты
+     юнита с учётом бонусов/дебафов Расширения территории; крит пробивает любую защиту.
+     «Барьер» (1 раз за бой на юнит) — по аналогии с «Героем»: отбивает все атаки
+     по юниту до конца текущего раунда; собственный счётчик использований.
+     Пока активен «Герой» или «Барьер», все последующие атаки раунда по юниту
+     провальны безусловно — включая подтверждённые криты.
    - Бой идёт до уничтожения или бегства всех сторон, кроме одной (иначе ничья). */
 'use strict';
 (function (root, factory) {
@@ -23,6 +31,17 @@
     const MAX_UNITS = 6000;
     const REAR_ESCAPE_ROUNDS = 3;
     const CENTER_SHARE = 0.3; /* первые ~30% солдат армии — в Столкновение */
+
+    /* ---------- Героические юниты: реестр иконок значков (id -> подпись) ---------- */
+    const HERO_ICONS = {
+        star: 'Звезда', crown: 'Корона', sword: 'Меч', shield: 'Щит', skull: 'Череп',
+        bolt: 'Молния', flame: 'Пламя', eye: 'Око', moon: 'Полумесяц', crystal: 'Кристалл',
+        trident: 'Трезубец', helmet: 'Шлем', bow: 'Лук', feather: 'Перо', chevron: 'Шеврон',
+        cross: 'Крест', claws: 'Когти', banner: 'Знамя', horns: 'Рога', sun: 'Солнце'
+    };
+
+    /* Лимиты способностей героического юнита за бой (на каждого героя отдельно). */
+    const HERO_LIMITS = {hero: 1, shield: 2, barrier: 1};
 
     function mulberry32(seed) {
         let s = seed >>> 0;
@@ -84,6 +103,10 @@
         out.psiMax = px == null ? out.defenseMax : px;
         if (!int(out.psiMin) || !int(out.psiMax) || out.psiMin > out.psiMax)
             throw Error(`Тип «${out.name}»: некорректная Пси-защита.`);
+        /* Герой: булев флаг; иконка обязательна и валидна — иначе подставляется «Звезда».
+           У типов старых армий поля отсутствуют — трактуется как обычный юнит. */
+        out.hero = t.hero === true;
+        out.icon = out.hero ? (HERO_ICONS[String(t.icon)] ? String(t.icon) : 'star') : null;
         return out;
     }
 
@@ -140,6 +163,12 @@
                             psiMax: t.psiMax,
                             multiAttack: t.multiAttack,
                             damage: t.damage,
+                            hero: t.hero,
+                            icon: t.icon,
+                            heroUses: 0,
+                            shieldUses: 0,
+                            barrierUses: 0,
+                            hpMax: t.hp,
                             armyColor: String(a.color || ''),
                             sector: placed + i < centerCount ? 'center' : 'guard',
                             rearTurns: 0,
@@ -190,6 +219,9 @@
             rear: state.units.map(u => u.rearTurns),
             esc: state.units.map(u => u.escaped ? 1 : 0),
             dead: state.units.map(u => u.dead ? 1 : 0),
+            hu: state.units.map(u => u.heroUses || 0),
+            su: state.units.map(u => u.shieldUses || 0),
+            bu: state.units.map(u => u.barrierUses || 0),
             fire: fire.map(f => [f[0], f[1]]),
             rolls: (rolls || []).map(r => [r.u, r.t, r.a, r.d, r.h, r.c]),
             scores: computeScores(state).map(s => ({...s}))
@@ -228,7 +260,8 @@
             snapshots: [],
             scores: [],
             psi: {activeSide: null, mods: {}, last: null},
-            psiEvents: []
+            psiEvents: [],
+            abilityEvents: []
         };
         pushSnapshot(state, []);
         state.scores = computeScores(state);
@@ -248,9 +281,17 @@
         return -1;
     }
 
-    function nextRound(state) {
-        if (state.finished)
-            return state;
+    /* ---------- Пошаговый раунд: пауза на попадании по герою ---------- */
+    /* createRound(state) возвращает раннер текущего раунда:
+         runner.next()        — выполняет одну атаку; возвращает {type:'done'}
+                                или {type:'decision', event} — попадание по герою, ожидание решения;
+         runner.decide(choice) — применяет решение 'skip' | 'hero' | 'shield' к зависшей атаке;
+                                возвращает событие способности (для журнала) или null;
+         runner.commit()       — завершает раунд: тылы, журнал, снимок, счёт; возвращает state.
+       Порядок бросков и расход ГСЧ совпадают с прежним nextRound один в один. */
+    function createRound(state) {
+        if (!state || state.finished)
+            return null;
         const rnd = mulberry32(state.rngState);
         const units = state.units;
         const pools = new Map();
@@ -267,104 +308,244 @@
         const attackers = [];
         for (let i = 0; i < units.length; i++) {
             const u = units[i];
-            if (!u.dead && !u.escaped && u.sector !== 'rear')
+            if (!u.dead && !u.escaped) /* атаковать можно из любой области в любую */
                 attackers.push(i);
         }
         shuffle(attackers, rnd);
         const fire = [];
         const roundRolls = [];
+        const abilityEvents = [];
+        const blockKind = new Map();    /* unitId -> 'hero' | 'barrier' — активная отбивка до конца раунда */
+        const blockEvents = new Map();  /* unitId -> событие активной способности (счёт отбито) */
         let hits = 0;
         const hitsBy = {};
         const killsBy = {};
-        for (const ai of attackers) {
-            const u = units[ai];
-            if (u.dead || u.escaped)
-                continue; /* мог погибнуть от более ранней атаки в этом же раунде */
-            /* Приоритет целей: чужое Столкновение -> чужой арьергард -> чужой тыл */
-            /* Приоритет целей: чужое Столкновение -> чужой арьергард -> чужой тыл.
-               Пул может опустеть посреди раунда (цели гибнут от мультиатак) —
-               тогда атакующий переходит к следующему приоритету, а не пропускает атаку. */
-            let ti = -1;
-            for (const sec of ['center', 'guard', 'rear']) {
-                for (const s of state.sides) {
-                    if (s.id === u.sideId)
-                        continue;
-                    if (pools.get(s.id)[sec].length) {
-                        ti = pickAlive(pools.get(s.id)[sec], units, rnd);
-                        if (ti >= 0)
-                            break;
+        const mods = () => state.psi ? (state.psi.mods || {}) : {};
+        const aMaxOf = u => {
+            const m = mods();
+            return Math.max(u.attackMin, u.attackMax + (m[u.sideId] || 0) + (m[u.id] || 0));
+        };
+        const dMaxOf = t => {
+            const m = mods();
+            return Math.max(t.defenseMin, t.defenseMax + (m[t.sideId] || 0) + (m[t.id] || 0));
+        };
+        let atkIdx = 0, curAttacker = -1, curTarget = -1, attacksLeft = 0;
+        let finishedSteps = false;
+        let pending = null; /* {aRoll, dRoll, hit, crit} — атака ждёт решения игрока */
+
+        function pickTargetFor(u) {
+            /* цель — любой живой юнит противника, из любого сектора, равновероятно */
+            const pool = [];
+            for (const s of state.sides) {
+                if (s.id === u.sideId)
+                    continue;
+                for (const sec of ['center', 'guard', 'rear'])
+                    pool.push(...pools.get(s.id)[sec]);
+            }
+            return pool.length ? pickAlive(pool, units, rnd) : -1;
+        }
+
+        function applyAttack(aRoll, dRoll, hit, crit, repelled) {
+            const u = units[curAttacker];
+            const t = units[curTarget];
+            roundRolls.push({u: curAttacker, t: curTarget, a: aRoll, d: dRoll,
+                             h: (hit && !repelled) ? 1 : 0, c: crit ? 1 : 0});
+            if (hit && !repelled) {
+                const dmg = Math.max(0, u.damage == null ? 1 : u.damage);
+                t.hp -= dmg;
+                if (t.hp <= 0) {
+                    t.dead = true;
+                    killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
+                }
+                fire.push([curAttacker, curTarget]);
+                hits++;
+                hitsBy[u.sideId] = (hitsBy[u.sideId] || 0) + 1;
+            }
+        }
+
+        function next() {
+            if (finishedSteps)
+                return {type: 'done'};
+            for (;;) {
+                if (curAttacker < 0) {
+                    while (atkIdx < attackers.length) {
+                        const ai = attackers[atkIdx++];
+                        const u = units[ai];
+                        if (u.dead || u.escaped)
+                            continue; /* мог погибнуть от более ранней атаки в этом же раунде */
+                        const ti = pickTargetFor(u);
+                        if (ti < 0)
+                            continue;
+                        curAttacker = ai;
+                        curTarget = ti;
+                        attacksLeft = Math.max(1, u.multiAttack || 1);
+                        break;
+                    }
+                    if (curAttacker < 0) {
+                        finishedSteps = true;
+                        return {type: 'done'};
                     }
                 }
-                if (ti >= 0)
-                    break;
-            }
-            if (ti < 0)
-                continue;
-            const t = units[ti];
-            const mods = state.psi ? (state.psi.mods || {}) : {};
-            const aMax = Math.max(u.attackMin, u.attackMax + (mods[u.sideId] || 0) + (mods[u.id] || 0));
-            const dMax = Math.max(t.defenseMin, t.defenseMax + (mods[t.sideId] || 0) + (mods[t.id] || 0));
-            /* МультиАтака: юнит наносит несколько атак по выбранной цели;
-               цель погибла или сбежала — оставшиеся атаки не тратятся. */
-            const attacks = Math.max(1, u.multiAttack || 1);
-            const dmg = Math.max(0, u.damage == null ? 1 : u.damage);
-            for (let at = 0; at < attacks && !t.dead && !t.escaped; at++) {
-                const aRoll = ri(rnd, u.attackMin, aMax);
-                const dRoll = ri(rnd, t.defenseMin, dMax);
+                const u = units[curAttacker];
+                const t = units[curTarget];
+                if (t.dead || t.escaped) {
+                    /* цель выбыла посреди мультиатаки — оставшиеся атаки не тратятся */
+                    curAttacker = -1;
+                    continue;
+                }
+                const aRoll = ri(rnd, u.attackMin, aMaxOf(u));
+                const dRoll = ri(rnd, t.defenseMin, dMaxOf(t));
                 let hit = aRoll > dRoll;
                 let crit = false;
-                if (!hit && state.rules.critsEnabled && aRoll === aMax) {
-                    const chance = critChance(aMax);
+                if (!hit && state.rules.critsEnabled && aRoll === aMaxOf(u)) {
+                    const chance = critChance(aMaxOf(u));
                     if (chance > 0 && rnd() < chance) {
                         hit = true;
                         crit = true;
                     }
                 }
-                roundRolls.push({u: ai, t: ti, a: aRoll, d: dRoll, h: hit ? 1 : 0, c: crit ? 1 : 0});
-                if (hit) {
-                    t.hp -= dmg;
-                    if (t.hp <= 0) {
-                        t.dead = true;
-                        killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
+                if (hit && t.hero) {
+                    if (blockKind.has(t.id)) {
+                        /* «Герой»/«Барьер» активен в этом раунде — все последующие атаки
+                           по юниту провальны безусловно (крит не пробивает блок) */
+                        const ev = blockEvents.get(t.id);
+                        if (ev)
+                            ev.repelled++;
+                        applyAttack(aRoll, dRoll, hit, crit, true);
+                        attacksLeft--;
+                        if (attacksLeft <= 0)
+                            curAttacker = -1;
+                        continue;
                     }
-                    fire.push([ai, ti]);
-                    hits++;
-                    hitsBy[u.sideId] = (hitsBy[u.sideId] || 0) + 1;
+                    pending = {aRoll, dRoll, hit, crit};
+                    const side = state.sides.find(s => s.id === t.sideId) || {};
+                    return {
+                        type: 'decision',
+                        event: {
+                            unitId: t.id, typeName: t.typeName, armyName: t.armyName,
+                            sideId: t.sideId, sideName: side.name || '', sideColor: side.color || '',
+                            hp: t.hp, maxHp: t.hpMax != null ? t.hpMax : t.hp,
+                            attackRoll: aRoll, attackMax: aMaxOf(u),
+                            defenseRoll: dRoll, defenseMax: dMaxOf(t),
+                            crit,
+                            heroUses: t.heroUses || 0, shieldUses: t.shieldUses || 0, barrierUses: t.barrierUses || 0
+                        }
+                    };
                 }
+                applyAttack(aRoll, dRoll, hit, crit, false);
+                attacksLeft--;
+                if (attacksLeft <= 0)
+                    curAttacker = -1;
             }
         }
-        /* Тылы: бегство при потере поля боя либо отсчёт трёх раундов */
-        for (const s of state.sides) {
-            const p = pools.get(s.id);
-            const fieldLost = !p.center.some(i => !units[i].dead && !units[i].escaped) &&
-                              !p.guard.some(i => !units[i].dead && !units[i].escaped);
-            for (let i = 0; i < units.length; i++) {
-                const u = units[i];
-                if (u.sideId !== s.id || u.dead || u.escaped || u.sector !== 'rear')
-                    continue;
-                if (fieldLost)
-                    u.escaped = true;
-                else {
-                    u.rearTurns++;
-                    if (u.rearTurns >= REAR_ESCAPE_ROUNDS)
+
+        function decide(choice) {
+            if (!pending)
+                throw Error('Нет атаки, ожидающей решения по герою.');
+            const t = units[curTarget];
+            /* Валидация лимита ДО извлечения атаки: отклонённое решение
+               не «съедает» зависшую атаку — игрок может ответить иначе. */
+            const limits = {hero: HERO_LIMITS.hero, shield: HERO_LIMITS.shield, barrier: HERO_LIMITS.barrier};
+            const used = {hero: t.heroUses || 0, shield: t.shieldUses || 0, barrier: t.barrierUses || 0};
+            const names = {hero: '«Герой»', shield: '«Герой щита»', barrier: '«Барьер»'};
+            if (choice !== 'skip' && used[choice] >= limits[choice])
+                throw Error('Способность ' + names[choice] + ' уже исчерпана для этого юнита.');
+            const {aRoll, dRoll, crit} = pending;
+            pending = null;
+            const side = state.sides.find(s => s.id === t.sideId) || {};
+            const base = {
+                seq: null, round: state.completedRounds + 1, kind: 'ability',
+                unitId: t.id, typeName: t.typeName, armyName: t.armyName,
+                sideId: t.sideId, sideName: side.name || ''
+            };
+            if (choice === 'hero') {
+                t.heroUses = (t.heroUses || 0) + 1;
+                blockKind.set(t.id, 'hero');
+                const ev = {...base, ability: 'hero', repelled: 1, shieldValue: null};
+                abilityEvents.push(ev);
+                blockEvents.set(t.id, ev);
+                applyAttack(aRoll, dRoll, true, crit, true); /* попадание отбито */
+            } else if (choice === 'barrier') {
+                t.barrierUses = (t.barrierUses || 0) + 1;
+                blockKind.set(t.id, 'barrier');
+                const ev = {...base, ability: 'barrier', repelled: 1, shieldValue: null};
+                abilityEvents.push(ev);
+                blockEvents.set(t.id, ev);
+                applyAttack(aRoll, dRoll, true, crit, true); /* попадание отбито */
+            } else if (choice === 'shield') {
+                t.shieldUses = (t.shieldUses || 0) + 1;
+                const d2 = dMaxOf(t);
+                const hit2 = aRoll > d2 || crit; /* крит пробивает любую защиту */
+                const ev = {...base, ability: 'shield', shieldValue: d2, attackRoll: aRoll,
+                            oldDefense: dRoll, crit, repelled: hit2 ? 0 : 1};
+                abilityEvents.push(ev);
+                applyAttack(aRoll, d2, hit2, crit, false);
+            } else {
+                applyAttack(aRoll, dRoll, true, crit, false);
+            }
+            attacksLeft--;
+            if (attacksLeft <= 0)
+                curAttacker = -1;
+            return abilityEvents.length ? abilityEvents[abilityEvents.length - 1] : null;
+        }
+
+        function commit() {
+            if (!finishedSteps || pending)
+                throw Error('Раунд не завершён — есть ожидающие решения по героям.');
+            /* Тылы: бегство при потере поля боя либо отсчёт трёх раундов */
+            for (const s of state.sides) {
+                const p = pools.get(s.id);
+                const fieldLost = !p.center.some(i => !units[i].dead && !units[i].escaped) &&
+                                  !p.guard.some(i => !units[i].dead && !units[i].escaped);
+                for (let i = 0; i < units.length; i++) {
+                    const u = units[i];
+                    if (u.sideId !== s.id || u.dead || u.escaped || u.sector !== 'rear')
+                        continue;
+                    if (fieldLost)
                         u.escaped = true;
+                    else {
+                        u.rearTurns++;
+                        if (u.rearTurns >= REAR_ESCAPE_ROUNDS)
+                            u.escaped = true;
+                    }
                 }
             }
+            state.rngState = Math.floor(rnd() * 4294967296);
+            state.completedRounds++;
+            state.fireLines = fire;
+            state.lastRolls = roundRolls;
+            state.log.push({round: state.completedRounds, hits, hitsBy, killsBy});
+            if (abilityEvents.length) {
+                if (!Array.isArray(state.abilityEvents))
+                    state.abilityEvents = [];
+                state.abilityEvents.push(...abilityEvents);
+            }
+            pushSnapshot(state, fire, roundRolls);
+            state.scores = computeScores(state);
+            const standing = state.sides.filter(s => units.some(u => u.sideId === s.id && !u.dead && !u.escaped));
+            if (standing.length <= 1) {
+                state.finished = true;
+                state.winnerId = standing[0] ? standing[0].id : null;
+                state.winnerName = standing[0] ? standing[0].name : 'Ничья';
+            }
+            return state;
         }
-        state.rngState = Math.floor(rnd() * 4294967296);
-        state.completedRounds++;
-        state.fireLines = fire;
-        state.lastRolls = roundRolls;
-        state.log.push({round: state.completedRounds, hits, hitsBy, killsBy});
-        pushSnapshot(state, fire, roundRolls);
-        state.scores = computeScores(state);
-        const standing = state.sides.filter(s => units.some(u => u.sideId === s.id && !u.dead && !u.escaped));
-        if (standing.length <= 1) {
-            state.finished = true;
-            state.winnerId = standing[0] ? standing[0].id : null;
-            state.winnerName = standing[0] ? standing[0].name : 'Ничья';
+
+        return {next, decide, commit};
+    }
+
+    /* Неинтерактивный раунд (автосимуляция, история): попадания по героям проходят без решений. */
+    function nextRound(state) {
+        const r = createRound(state);
+        if (!r)
+            return state;
+        for (;;) {
+            const step = r.next();
+            if (step.type === 'done')
+                break;
+            r.decide('skip');
         }
-        return state;
+        return r.commit();
     }
 
     /* Срез состояния после указанного раунда — для навигации по истории боя. */
@@ -378,7 +559,10 @@
             sector: sectors[snap.sector[i]],
             rearTurns: snap.rear[i],
             escaped: !!snap.esc[i],
-            dead: !!snap.dead[i]
+            dead: !!snap.dead[i],
+            heroUses: snap.hu ? snap.hu[i] : 0,
+            shieldUses: snap.su ? snap.su[i] : 0,
+            barrierUses: snap.bu ? snap.bu[i] : 0
         }));
         return {
             units,
@@ -478,9 +662,12 @@
         critChance,
         types,
         createBattle,
+        createRound,
         nextRound,
+        HERO_LIMITS,
         summarize,
         stats,
+        HERO_ICONS,
         applyTerritory
     };
 });

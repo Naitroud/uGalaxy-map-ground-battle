@@ -24,6 +24,8 @@
     let manualLog = []; /* ручные убой: {round, seq, killsBy: {sideId: n}} */
     let actionSeq = 0; /* сквозная нумерация действий между раундами */
     let armiesLocked = false; /* панель армий заблокирована на время боя */
+    let heroSession = null; /* пошаговый раунд: пауза на попаданиях по героям */
+    let heroDialogOpen = false; /* открыт диалог решения по герою */
     window.__tactsim = {}; /* отладочный доступ из консоли */
 
     let animSpeed = 1; /* множитель скорости анимации из бегунка */
@@ -66,7 +68,8 @@
     /* ---------- ЛЕВАЯ ПАНЕЛЬ: СПИСОК АРМИЙ ---------- */
 
     function typeLine(t) {
-        return `${t.name}: ${t.count} · HP ${t.hp} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
+        const base = `${t.name}: ${t.count} · HP ${t.hp} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
+        return t.hero ? base + ' · ★ ' + (ENGINE.HERO_ICONS[t.icon] || 'Звезда') : base;
     }
 
     function armyCard(a) {
@@ -208,9 +211,13 @@
         ['psiMax', 'Пси-защита до', 0, 1000]
     ];
 
+    let heroPreviews = []; /* перерисовки живых превью героев открытого диалога */
+    document.getElementById('army-color').addEventListener('input', () => heroPreviews.forEach(f => f()));
+
     function renderTypeList() {
         const list = $('type-list');
         list.replaceChildren();
+        heroPreviews = [];
         draft.types.forEach((t, i) => {
             const card = node('article', null, 'type-form');
             const top = node('div', null, 'type-form-head');
@@ -247,6 +254,65 @@
                 grid.append(l);
             }
             card.append(grid);
+            /* Строка героя: флаг, выбор иконки из реестра движка, живое превью 32x32 */
+            const hrow = node('div', null, 'hero-row');
+            const hchk = node('input');
+            hchk.type = 'checkbox';
+            hchk.checked = !!t.hero;
+            hchk.id = 'hero-chk-' + i;
+            hchk.setAttribute('aria-label', 'Героический юнит — тип ' + (i + 1));
+            const hlab = node('label', 'Героический юнит');
+            hlab.htmlFor = hchk.id;
+            const hsel = node('select');
+            hsel.setAttribute('aria-label', 'Иконка героя — тип ' + (i + 1));
+            for (const [id, label] of Object.entries(ENGINE.HERO_ICONS))
+                hsel.append(new Option(label, id));
+            hsel.value = t.icon || 'star';
+            hsel.disabled = !t.hero;
+            const hprev = document.createElement('canvas');
+            hprev.width = 32;
+            hprev.height = 32;
+            hprev.className = 'hero-preview';
+            const redraw = () => {
+                const c = hprev.getContext('2d');
+                c.clearRect(0, 0, 32, 32);
+                const col = $('army-color').value || draft.color || '#70dae8';
+                const hr = 4 * HERO_SCALE; /* радиус героя = боевой радиус × 1.7 */
+                if (!t.hero) { /* обычный юнит — без значка */
+                    c.fillStyle = shade(col, 0.45);
+                    c.beginPath();
+                    c.arc(16, 16, 4, 0, Math.PI * 2);
+                    c.fill();
+                    c.lineWidth = Math.max(0.8, 4 * 0.3);
+                    c.strokeStyle = col;
+                    c.beginPath();
+                    c.arc(16, 16, 4 + 1 + c.lineWidth / 2, 0, Math.PI * 2);
+                    c.stroke();
+                    return;
+                }
+                c.fillStyle = shade(col, 0.45);
+                c.beginPath();
+                c.arc(16, 16, hr, 0, Math.PI * 2);
+                c.fill();
+                c.lineWidth = Math.max(0.8, hr * 0.3);
+                c.strokeStyle = col;
+                c.beginPath();
+                c.arc(16, 16, hr + 1 + c.lineWidth / 2, 0, Math.PI * 2);
+                c.stroke();
+                drawHeroIcon(c, t.icon || 'star', 16, 16, hr, shade(col, 0.45));
+            };
+            hchk.onchange = () => {
+                t.hero = hchk.checked;
+                hsel.disabled = !t.hero;
+                redraw();
+            };
+            hsel.onchange = () => {
+                t.icon = hsel.value;
+                redraw();
+            };
+            heroPreviews.push(redraw);
+            hrow.append(hchk, hlab, hsel, hprev);
+            card.append(hrow);
             list.append(card);
         });
         $('type-add').disabled = draft.types.length >= 20;
@@ -257,7 +323,7 @@
         draft = item
             ? {id: item.id, name: item.name || '', color: item.color || '#70dae8', types: ENGINE.types(item).map(t => ({...t}))}
             : {id: uid(), name: '', color: PALETTE[armies.length % PALETTE.length],
-               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1}]};
+               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null}]};
         $('army-dialog-title').textContent = item ? 'РЕДАКТИРОВАНИЕ АРМИИ' : 'НОВАЯ АРМИЯ';
         $('army-name').value = draft.name;
         $('army-color').value = draft.color;
@@ -298,7 +364,7 @@
     });
 
     $('type-add').onclick = () => {
-        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1});
+        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null});
         renderTypeList();
     };
     $('army-add').onclick = () => openArmyDialog(null);
@@ -541,7 +607,22 @@
                 const m = idx.length;
                 const cfg = SPAN_CFG[sector];
                 const span = Math.min(Math.min(cfg.cap, 2 * Math.PI / nSides - 0.2), (0.5 + m * 0.02) * cfg.k);
-                idx.forEach((ui, k) => {
+                /* Герои раскидываются по дуге равномерно: разреженные слоты среди обычных
+                   юнитов, а не подряд по индексам разворачивания (иначе — одна куча).
+                   Слот героя k: floor((k + 0.5) * m / h) — герой встаёт в центр своей доли дуги. */
+                const heroes = idx.filter(i => units[i].hero);
+                const order = [];
+                if (heroes.length && heroes.length < m) {
+                    const normals = idx.filter(i => !units[i].hero);
+                    const hs = new Set();
+                    for (let k = 0; k < heroes.length; k++)
+                        hs.add(Math.floor((k + 0.5) * m / heroes.length));
+                    let hi = 0, ni = 0;
+                    for (let k = 0; k < m; k++)
+                        order.push(hs.has(k) ? heroes[hi++] : normals[ni++]);
+                } else
+                    order.push(...idx);
+                order.forEach((ui, k) => {
                     const t = m === 1 ? 0 : (k / (m - 1) - 0.5) * span;
                     const a = angle + t;
                     const r = SECTOR_RADIUS[sector] + jitter(ui) * 14;
@@ -570,6 +651,301 @@
         return 'rgb(' + r + ',' + g + ',' + b + ')';
     }
 
+    /* ---------- Золотые значки героев ---------- */
+    const HERO_GOLD = '#dfc189'; /* тот же золот, что --gold в стилях; значок героя всегда золотой */
+    const HERO_SCALE = 1.7;      /* герой рисуется крупнее обычного юнита */
+    /* Иконки рисуются в единичном пространстве [-1,1]; к моменту вызова ctx переведён
+       в центр юнита и отмасштабирован на радиус героя. Вырезы (глазницы, зрачок,
+       язычок пламени, грань кристалла, вырез полумесяца, контур щита, жилка пера,
+       носовая прорезь шлема) заполняются цветом ядра армии — остаются «дырками». */
+    const HERO_ICON_DRAW = {
+        star(ctx) {
+            ctx.beginPath();
+            for (let k = 0; k < 10; k++) {
+                const a = -Math.PI / 2 + k * Math.PI / 5;
+                const rr = k % 2 ? 0.42 : 0.95;
+                ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+            }
+            ctx.closePath();
+            ctx.fill();
+        },
+        crown(ctx) {
+            ctx.beginPath();
+            ctx.moveTo(-0.75, 0.35);
+            ctx.lineTo(-0.75, -0.4);
+            ctx.lineTo(-0.38, 0.05);
+            ctx.lineTo(0, -0.5);
+            ctx.lineTo(0.38, 0.05);
+            ctx.lineTo(0.75, -0.4);
+            ctx.lineTo(0.75, 0.35);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillRect(-0.75, 0.42, 1.5, 0.28);
+        },
+        sword(ctx) {
+            ctx.beginPath();
+            ctx.moveTo(0, -1.0);
+            ctx.lineTo(0.1, -0.75);
+            ctx.lineTo(0.1, 0.3);
+            ctx.lineTo(-0.1, 0.3);
+            ctx.lineTo(-0.1, -0.75);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillRect(-0.45, 0.36, 0.9, 0.14);
+            ctx.fillRect(-0.08, 0.5, 0.16, 0.28);
+            ctx.beginPath();
+            ctx.arc(0, 0.86, 0.12, 0, Math.PI * 2);
+            ctx.fill();
+        },
+        shield(ctx, core) {
+            ctx.beginPath();
+            ctx.moveTo(0, -0.88);
+            ctx.lineTo(0.62, -0.55);
+            ctx.lineTo(0.62, 0.1);
+            ctx.lineTo(0, 0.88);
+            ctx.lineTo(-0.62, 0.1);
+            ctx.lineTo(-0.62, -0.55);
+            ctx.closePath();
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(0, -0.55);
+            ctx.lineTo(0.38, -0.35);
+            ctx.lineTo(0.38, 0.02);
+            ctx.lineTo(0, 0.5);
+            ctx.lineTo(-0.38, 0.02);
+            ctx.lineTo(-0.38, -0.35);
+            ctx.closePath();
+            ctx.fillStyle = core;
+            ctx.fill();
+        },
+        skull(ctx, core) {
+            ctx.beginPath();
+            ctx.arc(0, -0.18, 0.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillRect(-0.32, 0.28, 0.64, 0.32);
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.arc(-0.23, -0.2, 0.16, 0, Math.PI * 2);
+            ctx.arc(0.23, -0.2, 0.16, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(0, 0.02);
+            ctx.lineTo(0.09, 0.22);
+            ctx.lineTo(-0.09, 0.22);
+            ctx.closePath();
+            ctx.fill();
+            ctx.lineWidth = 0.06;
+            ctx.strokeStyle = core;
+            ctx.beginPath();
+            for (const x of [-0.2, -0.07, 0.07, 0.2]) {
+                ctx.moveTo(x, 0.3);
+                ctx.lineTo(x, 0.6);
+            }
+            ctx.stroke();
+        },
+        bolt(ctx) {
+            ctx.beginPath();
+            ctx.moveTo(0.12, -0.95);
+            ctx.lineTo(-0.5, 0.08);
+            ctx.lineTo(-0.08, 0.08);
+            ctx.lineTo(-0.2, 0.95);
+            ctx.lineTo(0.5, -0.18);
+            ctx.lineTo(0.04, -0.18);
+            ctx.closePath();
+            ctx.fill();
+        },
+        flame(ctx, core) {
+            ctx.beginPath();
+            ctx.moveTo(0.15, -0.95);
+            ctx.quadraticCurveTo(-0.65, -0.25, -0.35, 0.4);
+            ctx.quadraticCurveTo(-0.2, 0.68, 0.05, 0.68);
+            ctx.quadraticCurveTo(0.4, 0.65, 0.45, 0.1);
+            ctx.quadraticCurveTo(0.45, -0.4, 0.15, -0.95);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.moveTo(0.12, 0.02);
+            ctx.quadraticCurveTo(-0.12, 0.2, 0.0, 0.45);
+            ctx.quadraticCurveTo(0.16, 0.42, 0.2, 0.25);
+            ctx.quadraticCurveTo(0.22, 0.12, 0.12, 0.02);
+            ctx.closePath();
+            ctx.fill();
+        },
+        eye(ctx, core) {
+            ctx.beginPath();
+            ctx.moveTo(-0.85, 0);
+            ctx.quadraticCurveTo(0, -0.75, 0.85, 0);
+            ctx.quadraticCurveTo(0, 0.75, -0.85, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.arc(0, 0, 0.28, 0, Math.PI * 2);
+            ctx.fill();
+        },
+        moon(ctx, core) {
+            ctx.beginPath();
+            ctx.arc(0, 0, 0.85, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = core;
+            ctx.beginPath();
+            ctx.arc(0.42, -0.35, 0.68, 0, Math.PI * 2);
+            ctx.fill();
+        },
+        crystal(ctx, core) {
+            ctx.beginPath();
+            ctx.moveTo(0, -0.9);
+            ctx.lineTo(0.55, -0.2);
+            ctx.lineTo(0, 0.9);
+            ctx.lineTo(-0.55, -0.2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = core;
+            ctx.lineWidth = 0.1;
+            ctx.beginPath();
+            ctx.moveTo(0, -0.9);
+            ctx.lineTo(0, 0.9);
+            ctx.moveTo(-0.55, -0.2);
+            ctx.lineTo(0.55, -0.2);
+            ctx.stroke();
+        },
+        trident(ctx) {
+            ctx.fillRect(-0.07, -0.1, 0.14, 1.0);
+            ctx.fillRect(-0.55, -0.1, 1.1, 0.14);
+            for (const x of [-0.62, -0.07, 0.48]) {
+                ctx.fillRect(x, -0.55, 0.14, 0.5);
+                ctx.beginPath();
+                ctx.moveTo(x - 0.02, -0.5);
+                ctx.lineTo(x + 0.07, -0.78);
+                ctx.lineTo(x + 0.16, -0.5);
+                ctx.closePath();
+                ctx.fill();
+            }
+        },
+        helmet(ctx, core) {
+            ctx.beginPath();
+            ctx.arc(0, -0.1, 0.72, Math.PI, 0);
+            ctx.lineTo(0.72, 0.62);
+            ctx.lineTo(-0.72, 0.62);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillRect(-0.1, -1.05, 0.2, 0.55);
+            ctx.fillStyle = core;
+            ctx.fillRect(-0.34, 0.12, 0.68, 0.5);
+            ctx.fillStyle = HERO_GOLD;
+            ctx.fillRect(-0.07, 0.12, 0.14, 0.5);
+        },
+        bow(ctx) {
+            ctx.lineWidth = 0.13;
+            ctx.beginPath();
+            ctx.arc(0.3, 0, 0.68, Math.PI * 0.72, Math.PI * 1.28);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(-0.1, -0.44);
+            ctx.lineTo(-0.1, 0.44);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(-0.55, 0);
+            ctx.lineTo(0.5, 0);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(0.85, 0);
+            ctx.lineTo(0.42, -0.18);
+            ctx.lineTo(0.42, 0.18);
+            ctx.closePath();
+            ctx.fill();
+        },
+        feather(ctx, core) {
+            ctx.beginPath();
+            ctx.moveTo(0.6, -0.85);
+            ctx.quadraticCurveTo(0.72, -0.15, 0.35, 0.35);
+            ctx.quadraticCurveTo(0.05, 0.7, -0.45, 0.9);
+            ctx.quadraticCurveTo(-0.2, 0.35, 0.15, -0.2);
+            ctx.quadraticCurveTo(0.4, -0.55, 0.6, -0.85);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = core;
+            ctx.lineWidth = 0.1;
+            ctx.beginPath();
+            ctx.moveTo(0.58, -0.8);
+            ctx.lineTo(-0.42, 0.85);
+            ctx.stroke();
+        },
+        chevron(ctx) {
+            for (const y of [-0.28, 0.22]) {
+                ctx.beginPath();
+                ctx.moveTo(-0.55, y);
+                ctx.lineTo(0, y - 0.3);
+                ctx.lineTo(0.55, y);
+                ctx.lineTo(0.55, y + 0.18);
+                ctx.lineTo(0, y - 0.12);
+                ctx.lineTo(-0.55, y + 0.18);
+                ctx.closePath();
+                ctx.fill();
+            }
+        },
+        cross(ctx) {
+            ctx.fillRect(-0.14, -0.85, 0.28, 1.7);
+            ctx.fillRect(-0.85, -0.14, 1.7, 0.28);
+        },
+        claws(ctx) {
+            for (const k of [-1, 0, 1]) {
+                ctx.save();
+                ctx.translate(k * 0.3, 0);
+                ctx.rotate(-0.7);
+                ctx.fillRect(-0.09, -0.78, 0.18, 1.56);
+                ctx.restore();
+            }
+        },
+        banner(ctx) {
+            ctx.fillRect(-0.6, -0.92, 0.12, 1.84);
+            ctx.beginPath();
+            ctx.moveTo(-0.48, -0.8);
+            ctx.lineTo(0.68, -0.5);
+            ctx.lineTo(-0.48, -0.2);
+            ctx.closePath();
+            ctx.fill();
+        },
+        horns(ctx) {
+            ctx.lineWidth = 0.24;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(-0.65, 0.55);
+            ctx.quadraticCurveTo(-0.85, -0.5, -0.1, -0.72);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(0.65, 0.55);
+            ctx.quadraticCurveTo(0.85, -0.5, 0.1, -0.72);
+            ctx.stroke();
+            ctx.lineCap = 'butt';
+            ctx.fillRect(-0.55, 0.55, 1.1, 0.22);
+        },
+        sun(ctx) {
+            ctx.beginPath();
+            ctx.arc(0, 0, 0.42, 0, Math.PI * 2);
+            ctx.fill();
+            for (let k = 0; k < 8; k++) {
+                ctx.save();
+                ctx.rotate(k * Math.PI / 4);
+                ctx.fillRect(-0.08, -0.9, 0.16, 0.4);
+                ctx.restore();
+            }
+        }
+    };
+
+    function drawHeroIcon(ctx, iconId, x, y, r, core) {
+        const fn = HERO_ICON_DRAW[iconId];
+        if (!fn)
+            return;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(r, r);
+        ctx.fillStyle = HERO_GOLD;
+        fn(ctx, core);
+        ctx.restore();
+    }
+
         function draw(round, p) {
         if (!result)
             return;
@@ -584,6 +960,7 @@
         const prev = round > 0 ? ENGINE.summarize(fullResult, round - 1) : null;
         const pos = layoutPositions(result.units, fullResult.sides);
         const radius = result.units.length > 2500 ? 2.2 : result.units.length > 800 ? 3 : 4;
+        const unitR = i => result.units[i].hero ? radius * HERO_SCALE : radius;
         const prevActive = i => prev && !prev.units[i].dead && !prev.units[i].escaped;
         /* Выстрелы раунда проигрываются последовательно: видна ровно одна линия,
            в момент начала следующего слота предыдущая исчезает, последняя гаснет в конце. */
@@ -608,7 +985,9 @@
                 ctx.restore();
             }
         }
-        for (let i = 0; i < result.units.length; i++) {
+        /* Два прохода: сначала все обычные юниты, затем герои —
+           их значки всегда поверх ядер и колец соседей, какие бы индексы у тех ни были. */
+        const drawUnit = i => {
             const u = result.units[i];
             const pt = pos[i];
             let alpha = 1;
@@ -618,18 +997,27 @@
                 alpha = prevActive(i) ? Math.max(0.3, 1 - 0.7 * p) : 0.3;
             ctx.globalAlpha = alpha;
             const col = sideColor(u.sideId);
+            const r = unitR(i);
             ctx.fillStyle = shade(u.armyColor || col, 0.45); /* ядро — приглушённый оттенок армии */
             ctx.beginPath();
-            ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+            ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
             ctx.fill();
-            const lw = Math.max(0.8, radius * 0.3);
+            const lw = Math.max(0.8, r * 0.3);
             const gap = 1; /* зазор между ядром и обводкой */
             ctx.lineWidth = lw;
             ctx.strokeStyle = col; /* контур — полный цвет стороны */
             ctx.beginPath();
-            ctx.arc(pt.x, pt.y, radius + gap + lw / 2, 0, Math.PI * 2); /* кольцо с зазором от ядра */
+            ctx.arc(pt.x, pt.y, r + gap + lw / 2, 0, Math.PI * 2); /* кольцо с зазором от ядра */
             ctx.stroke();
-        }
+            if (u.hero) /* золотой значок героя поверх ядра, вырезы — цветом ядра */
+                drawHeroIcon(ctx, u.icon, pt.x, pt.y, r, shade(u.armyColor || col, 0.45));
+        };
+        for (let i = 0; i < result.units.length; i++)
+            if (!result.units[i].hero)
+                drawUnit(i);
+        for (let i = 0; i < result.units.length; i++)
+            if (result.units[i].hero)
+                drawUnit(i);
         ctx.globalAlpha = 1;
         if (selection.size) {
             ctx.lineWidth = 2;
@@ -640,7 +1028,7 @@
                     continue;
                 const pt = pos[i];
                 ctx.beginPath();
-                ctx.arc(pt.x, pt.y, radius + 3, 0, Math.PI * 2);
+                ctx.arc(pt.x, pt.y, unitR(i) + 3, 0, Math.PI * 2);
                 ctx.stroke();
             }
         }
@@ -672,12 +1060,12 @@
     const unitRadius = () => result.units.length > 2500 ? 2.2 : result.units.length > 800 ? 3 : 4;
     const hitUnit = (x, y) => {
         const pos = layoutPositions(result.units, fullResult.sides);
-        const tol = unitRadius() + 4;
         let best = -1, bestD = Infinity;
         for (let i = 0; i < result.units.length; i++) {
             const u = result.units[i];
             if (u.dead || u.escaped)
                 continue;
+            const tol = (u.hero ? unitRadius() * HERO_SCALE : unitRadius()) + 4;
             const d = (pos[i].x - x) * (pos[i].x - x) + (pos[i].y - y) * (pos[i].y - y);
             if (d <= tol * tol && d < bestD) {
                 best = i;
@@ -697,7 +1085,8 @@
             if (u.dead || u.escaped)
                 continue;
             const pt = pos[i];
-            if (pt.x >= x0 - radius && pt.x <= x1 + radius && pt.y >= y0 - radius && pt.y <= y1 + radius)
+            const rr = u.hero ? radius * HERO_SCALE : radius;
+            if (pt.x >= x0 - rr && pt.x <= x1 + rr && pt.y >= y0 - rr && pt.y <= y1 + rr)
                 picked.add(i);
         }
         return picked;
@@ -946,7 +1335,7 @@
             btn.textContent = 'Расширение территории';
             return;
         }
-        btn.disabled = autoRunning || fullResult.finished;
+        btn.disabled = autoRunning || heroDialogOpen || fullResult.finished;
         if (territory.sideId) {
             btn.classList.add('territory-active');
             btn.style.background = territory.color;
@@ -1037,6 +1426,17 @@
 
     /* Текстовый журнал: те же данные, что рисует renderLog, но строками.
        Используется кнопкой «Скачать журнал». */
+    /* Текст события способности героя — общий для журнала на экране и в файле. */
+    function abilityNote(ab) {
+        const who = '«' + ab.typeName + '» (' + ab.armyName + (ab.sideName ? ' · ' + ab.sideName : '') + ')';
+        if (ab.ability === 'hero')
+            return who + ' применил способность «Герой» — отбито атак в раунде: ' + ab.repelled;
+        if (ab.ability === 'barrier')
+            return who + ' применил способность «Барьер» — отбито атак в раунде: ' + ab.repelled;
+        return who + ' применил способность «Герой щита» — защита усилена до порога ' + ab.shieldValue +
+            (ab.repelled ? ' — атака отбита' : ' — атака пробила' + (ab.crit ? ' (крит)' : ''));
+    }
+
     function buildLogText() {
         const lines = [];
         lines.push('ТАКТИЧЕСКИЙ СИМУЛЯТОР — ЖУРНАЛ РАУНДОВ');
@@ -1050,12 +1450,17 @@
         for (const ev of (fullResult.psiEvents || []))
             if (ev.round <= result.completedRounds)
                 (evByRound[ev.round] = evByRound[ev.round] || []).push(ev);
+        const abByRound = {};
+        for (const ev of (fullResult.abilityEvents || []))
+            if (ev.round <= result.completedRounds)
+                (abByRound[ev.round] = abByRound[ev.round] || []).push(ev);
         let any = false;
         for (let r = 0; r <= result.completedRounds; r++) {
             const evs = evByRound[r] || [];
             const entry = r >= 1 ? fullResult.log[r - 1] : null;
             const manuals = manualLog.filter(e => e.round === r);
-            if (!evs.length && !entry && !manuals.length)
+            const abs = abByRound[r] || [];
+            if (!evs.length && !entry && !manuals.length && !abs.length)
                 continue;
             any = true;
             lines.push('РАУНД ' + r);
@@ -1071,9 +1476,13 @@
                 items.push({seq: ev.seq == null ? 0 : ev.seq, kind: 'psi', ev});
             for (const mn of manuals)
                 items.push({seq: mn.seq == null ? 0 : mn.seq, kind: 'manual', manual: mn});
+            for (const ab of abs)
+                items.push({seq: ab.seq == null ? 0 : ab.seq, kind: 'ability', ab});
             items.sort((a, b) => a.seq - b.seq);
             for (const it of items) {
-                if (it.kind === 'psi') {
+                if (it.kind === 'ability')
+                    lines.push('  Раунд ' + r + ': ' + abilityNote(it.ab));
+                else if (it.kind === 'psi') {
                     const ev = it.ev;
                     if (ev.kind === 'activate') {
                         const parts = [];
@@ -1177,11 +1586,16 @@
         for (const ev of (fullResult.psiEvents || []))
             if (ev.round <= result.completedRounds)
                 (evByRound[ev.round] = evByRound[ev.round] || []).push(ev);
+        const abByRound = {};
+        for (const ev of (fullResult.abilityEvents || []))
+            if (ev.round <= result.completedRounds)
+                (abByRound[ev.round] = abByRound[ev.round] || []).push(ev);
         for (let r = 0; r <= result.completedRounds; r++) {
             const evs = evByRound[r] || [];
             const entry = r >= 1 ? fullResult.log[r - 1] : null;
             const manuals = manualLog.filter(e => e.round === r);
-            if (!evs.length && !entry && !manuals.length)
+            const abs = abByRound[r] || [];
+            if (!evs.length && !entry && !manuals.length && !abs.length)
                 continue;
             const wrap = node('div', null, 'log-round');
             wrap.dataset.round = r;
@@ -1199,9 +1613,13 @@
                 items.push({seq: ev.seq == null ? 0 : ev.seq, kind: 'psi', ev});
             for (const mn of manuals)
                 items.push({seq: mn.seq == null ? 0 : mn.seq, kind: 'manual', manual: mn});
+            for (const ab of abs)
+                items.push({seq: ab.seq == null ? 0 : ab.seq, kind: 'ability', ab});
             items.sort((a, b) => a.seq - b.seq);
             for (const it of items) {
-                if (it.kind === 'psi') {
+                if (it.kind === 'ability')
+                    wrap.append(node('p', 'Раунд ' + r + ': ' + abilityNote(it.ab), 'log-hero'));
+                else if (it.kind === 'psi') {
                     const ev = it.ev;
                     if (ev.kind === 'activate') {
                         const parts = [];
@@ -1306,13 +1724,14 @@
     }
 
     function syncControls() {
-        $('round-prev').disabled = result.completedRounds === 0 || autoRunning;
-        $('round-next').disabled = autoRunning || result.completedRounds >= fullResult.completedRounds;
-        $('round-extend').disabled = autoRunning || fullResult.finished;
-        $('battle-full').disabled = fullResult.finished;
+        const busy = autoRunning || heroDialogOpen;
+        $('round-prev').disabled = result.completedRounds === 0 || busy;
+        $('round-next').disabled = busy || result.completedRounds >= fullResult.completedRounds;
+        $('round-extend').disabled = busy || fullResult.finished;
+        $('battle-full').disabled = busy || fullResult.finished;
         $('battle-full').textContent = autoRunning ? 'Остановить расчёт' : 'Симулировать полное сражение';
-        $('battle-end').disabled = autoRunning || fullResult.finished;
-        $('battle-kill').disabled = autoRunning || fullResult.finished || !selection.size;
+        $('battle-end').disabled = busy || fullResult.finished;
+        $('battle-kill').disabled = busy || fullResult.finished || !selection.size;
         $('battle-kill').textContent = selection.size ? 'Убить (' + selection.size + ')' : 'Убить';
         territorySync();
     }
@@ -1346,15 +1765,112 @@
         frame = requestAnimationFrame(tick);
     }
 
+    /* Проигрывание раунда с паузами: на каждом попадании по герою раунд замирает,
+       игрок выбирает вариант в диалоге, затем бой продолжается до конца раунда. */
     function advanceRound(animate = true) {
-        if (fullResult.finished || autoRunning)
+        if (fullResult.finished || autoRunning || heroSession)
             return;
-        fullResult = ENGINE.nextRound(fullResult);
-        result = fullResult;
-        if (animate)
-            animateLatest();
-        else
+        heroSession = ENGINE.createRound(fullResult);
+        if (!heroSession) {
             complete();
+            return;
+        }
+        pumpHeroRound(animate);
+    }
+
+    function pumpHeroRound(animate) {
+        for (;;) {
+            const step = heroSession.next();
+            if (step.type === 'done') {
+                const session = heroSession;
+                heroSession = null;
+                session.commit();
+                result = fullResult;
+                if (animate)
+                    animateLatest();
+                else
+                    complete();
+                return;
+            }
+            showHeroHitDialog(step.event, choice => {
+                if (!heroSession)
+                    return;
+                const ev = heroSession.decide(choice);
+                if (ev)
+                    ev.seq = ++actionSeq;
+                pumpHeroRound(animate);
+            });
+            return;
+        }
+    }
+
+    /* Появляется на каждом попадании по героическому юниту (пока активен «Герой»
+       или «Барьер», дальнейшие атаки раунда по нему отбиваются без диалога).
+       Решения: 'skip' — принять атаку как есть; 'hero' — отбить все атаки раунда
+       (1 раз за бой); 'barrier' — то же, отдельный лимит 1 раз за бой; 'shield' —
+       бросок защиты заменяется верхним порогом с учётом Расширения территории
+       (2 раза за бой); крит пробивает любую защиту — спасают только «Герой»/«Барьер». */
+    function showHeroHitDialog(ev, onDecide) {
+        let dlg = $('hero-hit-dialog');
+        if (!dlg) {
+            dlg = document.createElement('dialog');
+            dlg.id = 'hero-hit-dialog';
+            document.body.append(dlg);
+            dlg.addEventListener('click', e => { /* закрытие по фону — атака принимается */
+                if (e.target !== dlg)
+                    return;
+                const r = dlg.getBoundingClientRect();
+                const inside = e.clientX >= r.left && e.clientX <= r.right &&
+                    e.clientY >= r.top && e.clientY <= r.bottom;
+                if (!inside)
+                    closeAs('skip');
+            });
+            dlg.addEventListener('cancel', e => { /* Esc — атака принимается как есть */
+                e.preventDefault();
+                closeAs('skip');
+            });
+        }
+        function closeAs(choice) {
+            if (!dlg.open)
+                return;
+            dlg.close();
+            heroDialogOpen = false;
+            syncControls();
+            onDecide(choice);
+        }
+        const leftHero = ENGINE.HERO_LIMITS.hero - (ev.heroUses || 0);
+        const leftBarrier = ENGINE.HERO_LIMITS.barrier - (ev.barrierUses || 0);
+        const leftShield = ENGINE.HERO_LIMITS.shield - (ev.shieldUses || 0);
+        dlg.innerHTML = '<h2>По юниту попали!</h2>' +
+            '<p class="hero-hit-note">Героический юнит «' + ev.typeName + '» · армия «' + ev.armyName + '»' +
+            (ev.sideName ? ' · сторона «' + ev.sideName + '»' : '') + '</p>' +
+            '<div class="hero-hit-stats">' +
+            '<p>Текущее HP: <strong>' + Math.max(0, ev.hp) + ' / ' + ev.maxHp + '</strong></p>' +
+            '<p>Бросок атаки ' + ev.attackRoll + ' против защиты ' + ev.defenseRoll +
+            (ev.crit ? ' · <span class="hero-hit-crit">подтверждённый крит — пробивает любую защиту, кроме «Героя» и «Барьера»</span>' : '') + '</p>' +
+            '</div>' +
+            '<div class="hero-hit-actions">' +
+            '<button type="button" class="ghost-btn hero-skip">Пропустить — принять атаку как есть</button>' +
+            '<button type="button" class="primary-btn hero-use"' + (leftHero > 0 ? '' : ' disabled') + '>' +
+            'Герой — отбить все атаки в этом раунде<small>' +
+            (leftHero > 0 ? 'осталось: ' + leftHero + ' из ' + ENGINE.HERO_LIMITS.hero + ' за бой'
+                : 'лимит исчерпан (' + ENGINE.HERO_LIMITS.hero + ' за бой)') + '</small></button>' +
+            '<button type="button" class="primary-btn hero-barrier"' + (leftBarrier > 0 ? '' : ' disabled') + '>' +
+            'Барьер — отбить все атаки в этом раунде<small>' +
+            (leftBarrier > 0 ? 'осталось: ' + leftBarrier + ' из ' + ENGINE.HERO_LIMITS.barrier + ' за бой'
+                : 'лимит исчерпан (' + ENGINE.HERO_LIMITS.barrier + ' за бой)') + '</small></button>' +
+            '<button type="button" class="primary-btn hero-shield"' + (leftShield > 0 ? '' : ' disabled') + '>' +
+            'Герой щита — защита = верхний порог ' + ev.defenseMax + '<small>' +
+            (leftShield > 0 ? 'осталось: ' + leftShield + ' из ' + ENGINE.HERO_LIMITS.shield + ' за бой · учитывает Расширение территории'
+                : 'лимит исчерпан (' + ENGINE.HERO_LIMITS.shield + ' за бой)') + '</small></button>' +
+            '</div>';
+        dlg.querySelector('.hero-skip').onclick = () => closeAs('skip');
+        dlg.querySelector('.hero-use').onclick = () => closeAs('hero');
+        dlg.querySelector('.hero-barrier').onclick = () => closeAs('barrier');
+        dlg.querySelector('.hero-shield').onclick = () => closeAs('shield');
+        heroDialogOpen = true;
+        syncControls();
+        dlg.showModal();
     }
 
     function selectRound(n) {
