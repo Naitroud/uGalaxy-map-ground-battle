@@ -339,6 +339,9 @@ select{
 #battle-log .log-hero{
     color:var(--gold);
 }
+#battle-log p.log-save{
+    color:#ff7b6b;
+}
 #battle-log .log-psi{
     color:var(--gold);
 }

@@ -26,6 +26,7 @@
     let armiesLocked = false; /* панель армий заблокирована на время боя */
     let heroSession = null; /* пошаговый раунд: пауза на попаданиях по героям */
     let heroDialogOpen = false; /* открыт диалог решения по герою */
+    let rollsOpen = false; /* раскрыт блок «Журнал боя» */
     window.__tactsim = {}; /* отладочный доступ из консоли */
 
     let animSpeed = 1; /* множитель скорости анимации из бегунка */
@@ -378,6 +379,11 @@
         renderArmies();
         renderSides();
     });
+
+    /* Справочник эталонных юнитов — вставляется один раз под кнопкой добавления типа */
+    const unitsHint = node('p', 'Щит 3 класса — Хп = 6\nЩит 5 класса — Хп = 19\nУрон U-09 = 2\nУрон Гекатлона = 6');
+    unitsHint.style.cssText = 'white-space:pre-line;color:var(--muted);font-size:11px;padding:6px 16px 2px';
+    $('type-add').after(unitsHint);
 
     $('type-add').onclick = () => {
         draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null});
@@ -977,7 +983,7 @@
         const pos = layoutPositions(result.units, fullResult.sides);
         const radius = result.units.length > 2500 ? 2.2 : result.units.length > 800 ? 3 : 4;
         const unitR = i => result.units[i].hero ? radius * HERO_SCALE : radius;
-        const prevActive = i => prev && !prev.units[i].dead && !prev.units[i].escaped;
+        const prevActive = i => prev && !prev.units[i].dead && !prev.units[i].escaped && !prev.units[i].wounded;
         /* Выстрелы раунда проигрываются последовательно: видна ровно одна линия,
            в момент начала следующего слота предыдущая исчезает, последняя гаснет в конце. */
         const shots = result.fireLines.length;
@@ -1007,7 +1013,7 @@
             const u = result.units[i];
             const pt = pos[i];
             let alpha = 1;
-            if (u.dead)
+            if (u.dead || u.wounded)
                 alpha = prevActive(i) ? Math.max(0.18, 1 - 0.82 * p) : 0.18;
             else if (u.escaped)
                 alpha = prevActive(i) ? Math.max(0.3, 1 - 0.7 * p) : 0.3;
@@ -1040,7 +1046,7 @@
             ctx.strokeStyle = '#eaf6ff';
             for (const i of selection) {
                 const u = result.units[i];
-                if (!u || u.dead || u.escaped)
+                if (!u || u.dead || u.escaped || u.wounded)
                     continue;
                 const pt = pos[i];
                 ctx.beginPath();
@@ -1079,7 +1085,7 @@
         let best = -1, bestD = Infinity;
         for (let i = 0; i < result.units.length; i++) {
             const u = result.units[i];
-            if (u.dead || u.escaped)
+            if (u.dead || u.escaped || u.wounded)
                 continue;
             const tol = (u.hero ? unitRadius() * HERO_SCALE : unitRadius()) + 4;
             const d = (pos[i].x - x) * (pos[i].x - x) + (pos[i].y - y) * (pos[i].y - y);
@@ -1098,7 +1104,7 @@
         const picked = new Set();
         for (let i = 0; i < result.units.length; i++) {
             const u = result.units[i];
-            if (u.dead || u.escaped)
+            if (u.dead || u.escaped || u.wounded)
                 continue;
             const pt = pos[i];
             const rr = u.hero ? radius * HERO_SCALE : radius;
@@ -1157,13 +1163,17 @@
     /* Сводка по сторонам — локальная копия computeScores движка для пересчёта после ручного убоя. */
     function recomputeScores(state) {
         return state.sides.map(s => {
-            let total = 0, alive = 0, withdrawn = 0, escaped = 0, hp = 0;
+            let total = 0, alive = 0, withdrawn = 0, escaped = 0, wounded = 0, hp = 0;
             for (const u of state.units) {
                 if (u.sideId !== s.id)
                     continue;
                 total++;
                 if (u.dead)
                     continue;
+                if (u.wounded) {
+                    wounded++;
+                    continue;
+                }
                 if (u.escaped) {
                     escaped++;
                     continue;
@@ -1173,7 +1183,7 @@
                     withdrawn++;
                 hp += Math.max(0, u.hp);
             }
-            return {id: s.id, name: s.name, color: s.color, total, alive, withdrawn, escaped, hp};
+            return {id: s.id, name: s.name, color: s.color, total, alive, withdrawn, escaped, wounded, hp};
         });
     }
 
@@ -1182,7 +1192,7 @@
             return;
         const targets = [...selection].filter(i => {
             const u = fullResult.units[i];
-            return u && !u.dead && !u.escaped;
+            return u && !u.dead && !u.escaped && !u.wounded;
         });
         if (!targets.length) {
             alert('Выделите на канвасе живых юнитов: ЛКМ — один, Shift+ЛКМ — несколько.');
@@ -1238,7 +1248,7 @@
         if (snap)
             snap.scores = fullResult.scores.map(s => ({...s}));
         /* Если живой осталась одна сторона — бой завершён сразу. */
-        const standing = fullResult.sides.filter(s => fullResult.units.some(u => u.sideId === s.id && !u.dead && !u.escaped));
+        const standing = fullResult.sides.filter(s => fullResult.units.some(u => u.sideId === s.id && !u.dead && !u.escaped && !u.wounded));
         if (standing.length <= 1) {
             fullResult.finished = true;
             fullResult.winnerId = standing[0] ? standing[0].id : null;
@@ -1509,6 +1519,23 @@
                     lines.push('  убито вручную (' + victims + ') — приписано «' + (killer ? killer.name : '—') + '»');
                 }
             }
+            /* Спас-броски от смерти раунда — из снапшота */
+            const snapR = r >= 1 ? fullResult.snapshots[r] : null;
+            if (snapR) {
+                const sideName = id => {
+                    const s = fullResult.sides.find(x => x.id === id);
+                    return s ? s.name : '—';
+                };
+                for (const sv of (snapR.rolls || [])) {
+                    if (!sv || !sv.save)
+                        continue;
+                    const t = fullResult.units[sv.u];
+                    if (!t)
+                        continue;
+                    lines.push('  Раунд ' + r + ': ' + sideName(t.sideId) + ' — «' + t.typeName +
+                        '» — совершил спас бросок от смерти: ' + sv.roll + ' — ' + (sv.ok ? 'выжил' : 'погиб'));
+                }
+            }
             lines.push('');
         }
         if (!any)
@@ -1529,13 +1556,17 @@
         }
         for (const s of fullResult.sides) {
             const kills = fullResult.log.reduce((n, e) => n + ((e.killsBy && e.killsBy[s.id]) || 0), 0);
-            let dead = 0, escaped = 0, wounded = 0;
+            let dead = 0, escaped = 0, wounded = 0, bw = 0;
             for (let i = 0; i < fullResult.units.length; i++) {
                 const u = fullResult.units[i];
                 if (u.sideId !== s.id)
                     continue;
                 if (u.dead) {
                     dead++;
+                    continue;
+                }
+                if (u.wounded) {
+                    bw++;
                     continue;
                 }
                 if (u.escaped)
@@ -1550,6 +1581,7 @@
                 (manualKills ? ' (в том числе вручную: ' + manualKills + ')' : '') +
                 ' · потеряно: ' + dead);
             lines.push('  Выживших: ' + survivors + ' · из них ранено: ' + wounded +
+                ' · тяжело ранено: ' + bw +
                 (escaped ? ' · сбежало: ' + escaped : ''));
             const hs = heroStatusLines(s);
             if (hs.length) {
@@ -1581,9 +1613,34 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    /* Строки «Журнала боя»: все броски атак/защит и спас-броски просматриваемого раунда. */
+    function rollLines(view, round) {
+        const sideName = id => {
+            const s = fullResult.sides.find(x => x.id === id);
+            return s ? s.name : '—';
+        };
+        const lines = [];
+        for (const r of (view.lastRolls || [])) {
+            if (r && r.save) {
+                const t = view.units[r.u];
+                if (!t)
+                    continue;
+                lines.push({save: true, text: 'Раунд ' + round + ': ' + sideName(t.sideId) + ' — «' + t.typeName +
+                    '» — совершил спас бросок от смерти: ' + r.roll + ' — ' + (r.ok ? 'выжил' : 'погиб')});
+            } else {
+                const u = view.units[r.u], t = view.units[r.t];
+                if (!u || !t)
+                    continue;
+                lines.push({save: false, text: 'Раунд ' + round + ': ' + sideName(u.sideId) + ' — «' + u.typeName +
+                    '» — совершил атаку против: «' + t.typeName + '» — Атака: ' + r.a + ' Защита: ' + r.d});
+            }
+        }
+        return lines;
+    }
+
     function renderLog() {
         const board = $('battle-scoreboard');
-        board.replaceChildren(...result.scores.map(s => node('div', s.name + ' · ' + s.alive + ' солдат на поле · HP ' + s.hp + (s.escaped ? ' · сбежало ' + s.escaped : ''), 'score-line')));
+        board.replaceChildren(...result.scores.map(s => node('div', s.name + ' · ' + s.alive + ' солдат на поле · HP ' + s.hp + (s.wounded ? ' · тяжело ранено ' + s.wounded : '') + (s.escaped ? ' · сбежало ' + s.escaped : ''), 'score-line')));
         const log = $('battle-log');
         /* Журнал пересобирается заново на каждом обновлении — запоминаем, был ли он раскрыт. */
         const wasOpen = !!log.querySelector('details') && log.querySelector('details').open;
@@ -1660,13 +1717,27 @@
             body.append(summaryBlock());
         tail.append(body);
         log.append(tail);
+        /* «Журнал боя»: все броски атак/защит и спас-броски текущего раунда */
+        const rollBlock = node('details');
+        rollBlock.open = rollsOpen;
+        rollBlock.addEventListener('toggle', () => { rollsOpen = rollBlock.open; });
+        rollBlock.append(node('summary', 'Журнал боя'));
+        const rbody = node('div', null, 'log-scroll');
+        const rls = rollLines(result, result.completedRounds);
+        if (rls.length)
+            for (const l of rls)
+                rbody.append(node('p', l.text, l.save ? 'log-roll log-save' : 'log-roll'));
+        else
+            rbody.append(node('p', 'В этом раунде атак не было', 'log-roll'));
+        rollBlock.append(rbody);
+        log.append(rollBlock);
         const viewed = body.querySelector('[data-round="' + result.completedRounds + '"]');
         if (viewed)
             viewed.scrollIntoView({block: 'nearest'});
     }
 
     /* Статус каждого героического юнита стороны на конец боя:
-       жив/погиб/сбежал, остаток HP и неиспользованные способности. */
+       жив/погиб/сбежал/тяжело ранен, остаток HP. */
     function heroStatusLines(s) {
         const out = [];
         for (const u of fullResult.units) {
@@ -1675,6 +1746,10 @@
             const name = '★ ' + u.typeName + ' [' + (ENGINE.HERO_ICONS[u.icon] || 'Звезда') + ']';
             if (u.dead) {
                 out.push(name + ' — погиб');
+                continue;
+            }
+            if (u.wounded) {
+                out.push(name + ' — тяжело ранен (выбыл из боя)');
                 continue;
             }
             const hp = 'HP ' + u.hp + '/' + u.hpMax;
@@ -1709,13 +1784,17 @@
         }
         for (const s of fullResult.sides) {
             const kills = fullResult.log.reduce((n, e) => n + ((e.killsBy && e.killsBy[s.id]) || 0), 0);
-            let dead = 0, escaped = 0, wounded = 0;
+            let dead = 0, escaped = 0, wounded = 0, bw = 0;
             for (let i = 0; i < fullResult.units.length; i++) {
                 const u = fullResult.units[i];
                 if (u.sideId !== s.id)
                     continue;
                 if (u.dead) {
                     dead++;
+                    continue;
+                }
+                if (u.wounded) {
+                    bw++;
                     continue;
                 }
                 if (u.escaped)
@@ -1734,7 +1813,7 @@
             row.append(node('p', 'Убито противников: ' + (kills + manualKills) +
                 (manualKills ? ' (в том числе вручную: ' + manualKills + ')' : '') +
                 ' · потеряно: ' + dead, 'lf-line'));
-            row.append(node('p', 'Выживших: ' + survivors + ' · из них ранено: ' + wounded, 'lf-line'));
+            row.append(node('p', 'Выживших: ' + survivors + ' · из них ранено: ' + wounded + ' · тяжело ранено: ' + bw, 'lf-line'));
             const hs = heroStatusLines(s);
             if (hs.length) {
                 row.append(node('p', 'Герои:', 'lf-line'));
@@ -1758,7 +1837,7 @@
     function endBattle() {
         if (!fullResult || autoRunning || fullResult.finished)
             return;
-        const standingCount = s => fullResult.units.filter(u => u.sideId === s.id && !u.dead && !u.escaped).length;
+        const standingCount = s => fullResult.units.filter(u => u.sideId === s.id && !u.dead && !u.escaped && !u.wounded).length;
         const sorted = [...fullResult.sides].sort((a, b) => standingCount(b) - standingCount(a));
         const winner = sorted.length && standingCount(sorted[0]) > standingCount(sorted[1] || sorted[0]) ? sorted[0] : null;
         fullResult.finished = true;

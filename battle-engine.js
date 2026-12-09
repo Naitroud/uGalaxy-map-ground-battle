@@ -6,7 +6,11 @@
    - В чужой тыл попасть нельзя, пока у стороны целы Столкновение и арьергард.
    - Солдат в тылу сбегает через 3 раунда; если у стороны выбито всё поле боя — тыл бежит сразу.
    - Попадание: бросок атаки СТРОГО выше броска защиты — минус Урон HP.
-     Каждая атака мультиатаки — отдельные броски атаки и защиты; цель погибла — оставшиеся атаки не тратятся.
+     Каждая атака мультиатаки — отдельные броски атаки и защиты; цель выбыла посреди серии —
+     оставшиеся атаки переносятся на нового противника (если живые враги ещё есть).
+   - Спас-бросок от смерти: когда HP юнита падает до 0, бросок d20 (1–20), успех при 15+.
+     Успех: юнит выживает, но выбывает из боя «тяжело раненым» — не атакует и не является целью.
+     Провал: юнит погибает (засчитывается убийство атакующему).
    - Подтверждаемый крит: только максимальный бросок атаки даёт проверку подтверждения,
      шанс 5% за каждую полную пятёрку верхнего порога атаки, максимум 100%; крит бьёт сквозь защиту.
    - Героические юниты: попадание по герою останавливает раунд — игрок решает судьбу атаки.
@@ -175,6 +179,7 @@
                             sector: placed + i < centerCount ? 'center' : 'guard',
                             rearTurns: 0,
                             escaped: false,
+                            wounded: false,
                             dead: false
                         });
                     }
@@ -193,13 +198,17 @@
 
     function computeScores(state) {
         return state.sides.map(s => {
-            let total = 0, alive = 0, withdrawn = 0, escaped = 0, hp = 0;
+            let total = 0, alive = 0, withdrawn = 0, escaped = 0, wounded = 0, hp = 0;
             for (const u of state.units) {
                 if (u.sideId !== s.id)
                     continue;
                 total++;
                 if (u.dead)
                     continue;
+                if (u.wounded) {
+                    wounded++;
+                    continue;
+                }
                 if (u.escaped) {
                     escaped++;
                     continue;
@@ -209,7 +218,7 @@
                     withdrawn++;
                 hp += Math.max(0, u.hp);
             }
-            return {id: s.id, name: s.name, color: s.color, total, alive, withdrawn, escaped, hp};
+            return {id: s.id, name: s.name, color: s.color, total, alive, withdrawn, escaped, wounded, hp};
         });
     }
 
@@ -220,12 +229,13 @@
             sector: state.units.map(u => u.sector === 'center' ? 0 : u.sector === 'guard' ? 1 : 2),
             rear: state.units.map(u => u.rearTurns),
             esc: state.units.map(u => u.escaped ? 1 : 0),
+            w: state.units.map(u => u.wounded ? 1 : 0),
             dead: state.units.map(u => u.dead ? 1 : 0),
             hu: state.units.map(u => u.heroUses || 0),
             su: state.units.map(u => u.shieldUses || 0),
             bu: state.units.map(u => u.barrierUses || 0),
             fire: fire.map(f => [f[0], f[1]]),
-            rolls: (rolls || []).map(r => [r.u, r.t, r.a, r.d, r.h, r.c]),
+            rolls: (rolls || []).map(r => r.save ? {save: 1, u: r.u, roll: r.roll, ok: r.ok} : [r.u, r.t, r.a, r.d, r.h, r.c]),
             scores: computeScores(state).map(s => ({...s}))
         };
         state.snapshots.push(snap);
@@ -274,11 +284,11 @@
     function pickAlive(pool, units, rnd) {
         for (let tries = 0; tries < 8; tries++) {
             const i = pool[Math.floor(rnd() * pool.length)];
-            if (!units[i].dead && !units[i].escaped)
+            if (!units[i].dead && !units[i].escaped && !units[i].wounded)
                 return i;
         }
         for (const i of pool)
-            if (!units[i].dead && !units[i].escaped)
+            if (!units[i].dead && !units[i].escaped && !units[i].wounded)
                 return i;
         return -1;
     }
@@ -301,7 +311,7 @@
             pools.set(s.id, {center: [], guard: [], rear: []});
         for (let i = 0; i < units.length; i++) {
             const u = units[i];
-            if (u.dead || u.escaped)
+            if (u.dead || u.escaped || u.wounded)
                 continue;
             const p = pools.get(u.sideId);
             if (p)
@@ -310,7 +320,7 @@
         const attackers = [];
         for (let i = 0; i < units.length; i++) {
             const u = units[i];
-            if (!u.dead && !u.escaped) /* атаковать можно из любой области в любую */
+            if (!u.dead && !u.escaped && !u.wounded) /* атаковать можно из любой области в любую */
                 attackers.push(i);
         }
         shuffle(attackers, rnd);
@@ -356,8 +366,19 @@
                 const dmg = Math.max(0, u.damage == null ? 1 : u.damage);
                 t.hp -= dmg;
                 if (t.hp <= 0) {
-                    t.dead = true;
-                    killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
+                    /* Спас-бросок от смерти: d20 (1–20), успех при 15+ */
+                    const saveRoll = ri(rnd, 1, 20);
+                    const saved = saveRoll >= 15;
+                    roundRolls.push({save: 1, u: curTarget, roll: saveRoll, ok: saved ? 1 : 0});
+                    if (saved) {
+                        /* тяжело ранен: выжил, но выбывает из боя */
+                        t.dead = false;
+                        t.wounded = true;
+                        t.hp = 0;
+                    } else {
+                        t.dead = true;
+                        killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
+                    }
                 }
                 fire.push([curAttacker, curTarget]);
                 hits++;
@@ -373,8 +394,8 @@
                     while (atkIdx < attackers.length) {
                         const ai = attackers[atkIdx++];
                         const u = units[ai];
-                        if (u.dead || u.escaped)
-                            continue; /* мог погибнуть от более ранней атаки в этом же раунде */
+                        if (u.dead || u.escaped || u.wounded)
+                            continue; /* мог выбыть от более ранней атаки в этом же раунде */
                         const ti = pickTargetFor(u);
                         if (ti < 0)
                             continue;
@@ -391,8 +412,13 @@
                 const u = units[curAttacker];
                 const t = units[curTarget];
                 if (t.dead || t.escaped) {
-                    /* цель выбыла посреди мультиатаки — оставшиеся атаки не тратятся */
-                    curAttacker = -1;
+                    /* цель выбыла посреди мультиатаки — серия перенацеливается на нового противника */
+                    const nt = pickTargetFor(u);
+                    if (nt < 0) {
+                        curAttacker = -1;
+                        continue;
+                    }
+                    curTarget = nt;
                     continue;
                 }
                 const aRoll = ri(rnd, u.attackMin, aMaxOf(u));
@@ -501,7 +527,7 @@
                                   !p.guard.some(i => !units[i].dead && !units[i].escaped);
                 for (let i = 0; i < units.length; i++) {
                     const u = units[i];
-                    if (u.sideId !== s.id || u.dead || u.escaped || u.sector !== 'rear')
+                    if (u.sideId !== s.id || u.dead || u.escaped || u.wounded || u.sector !== 'rear')
                         continue;
                     if (fieldLost)
                         u.escaped = true;
@@ -524,7 +550,7 @@
             }
             pushSnapshot(state, fire, roundRolls);
             state.scores = computeScores(state);
-            const standing = state.sides.filter(s => units.some(u => u.sideId === s.id && !u.dead && !u.escaped));
+            const standing = state.sides.filter(s => units.some(u => u.sideId === s.id && !u.dead && !u.escaped && !u.wounded));
             if (standing.length <= 1) {
                 state.finished = true;
                 state.winnerId = standing[0] ? standing[0].id : null;
@@ -562,6 +588,7 @@
             rearTurns: snap.rear[i],
             escaped: !!snap.esc[i],
             dead: !!snap.dead[i],
+            wounded: !!(snap.w && snap.w[i]),
             heroUses: snap.hu ? snap.hu[i] : 0,
             shieldUses: snap.su ? snap.su[i] : 0,
             barrierUses: snap.bu ? snap.bu[i] : 0
@@ -570,7 +597,7 @@
             units,
             scores: snap.scores.map(s => ({...s})),
             fireLines: snap.fire.map(f => [f[0], f[1]]),
-            lastRolls: (snap.rolls || []).map(r => ({u: r[0], t: r[1], a: r[2], d: r[3], h: r[4], c: r[5]})),
+            lastRolls: (snap.rolls || []).map(r => r && r.save ? {save: 1, u: r.u, roll: r.roll, ok: r.ok} : ({u: r[0], t: r[1], a: r[2], d: r[3], h: r[4], c: r[5]})),
             completedRounds: round,
             finished: round === state.completedRounds ? state.finished : false,
             winnerId: round === state.completedRounds ? state.winnerId : null,
