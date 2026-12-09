@@ -69,7 +69,10 @@
 
     function typeLine(t) {
         const base = `${t.name}: ${t.count} · HP ${t.hp} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
-        return t.hero ? base + ' · ★ ' + (ENGINE.HERO_ICONS[t.icon] || 'Звезда') : base;
+        if (!t.hero)
+            return base;
+        return base + ' · ★ ' + (ENGINE.HERO_ICONS[t.icon] || 'Звезда') +
+            (t.hasAbilities === false ? ' · без способностей' : '');
     }
 
     function armyCard(a) {
@@ -263,6 +266,14 @@
             hchk.setAttribute('aria-label', 'Героический юнит — тип ' + (i + 1));
             const hlab = node('label', 'Героический юнит');
             hlab.htmlFor = hchk.id;
+            const achk = node('input');
+            achk.type = 'checkbox';
+            achk.checked = t.hasAbilities !== false;
+            achk.id = 'ab-chk-' + i;
+            achk.setAttribute('aria-label', 'Способности — тип ' + (i + 1));
+            achk.disabled = !t.hero;
+            const alab = node('label', 'Способности');
+            alab.htmlFor = achk.id;
             const hsel = node('select');
             hsel.setAttribute('aria-label', 'Иконка героя — тип ' + (i + 1));
             for (const [id, label] of Object.entries(ENGINE.HERO_ICONS))
@@ -304,14 +315,18 @@
             hchk.onchange = () => {
                 t.hero = hchk.checked;
                 hsel.disabled = !t.hero;
+                achk.disabled = !t.hero;
                 redraw();
+            };
+            achk.onchange = () => {
+                t.hasAbilities = achk.checked;
             };
             hsel.onchange = () => {
                 t.icon = hsel.value;
                 redraw();
             };
             heroPreviews.push(redraw);
-            hrow.append(hchk, hlab, hsel, hprev);
+            hrow.append(hchk, hlab, achk, alab, hsel, hprev);
             card.append(hrow);
             list.append(card);
         });
@@ -1262,15 +1277,6 @@
             dlg = document.createElement('dialog');
             dlg.id = 'attrib-dialog';
             document.body.append(dlg);
-            dlg.addEventListener('click', e => { /* закрытие по фону — как в остальных диалогах */
-                if (e.target !== dlg)
-                    return;
-                const r = dlg.getBoundingClientRect();
-                const inside = e.clientX >= r.left && e.clientX <= r.right &&
-                    e.clientY >= r.top && e.clientY <= r.bottom;
-                if (!inside)
-                    dlg.close();
-            });
         }
         dlg.innerHTML = '<h2>Кому приписать убийства</h2>' +
             '<p class="attrib-note">Убито юнитов: ' + total + (parts ? ' (' + parts + ')' : '') + '</p>' +
@@ -1544,6 +1550,12 @@
                 ' · потеряно: ' + dead);
             lines.push('  Выживших: ' + survivors + ' · из них ранено: ' + wounded +
                 (escaped ? ' · сбежало: ' + escaped : ''));
+            const hs = heroStatusLines(s);
+            if (hs.length) {
+                lines.push('  Герои:');
+                for (const h of hs)
+                    lines.push('    ' + h);
+            }
         }
         if (manualTotal)
             lines.push('Убито вручную: ' + manualTotal + ' — приписано сторонам-убийцам и включено в счёт убийств.');
@@ -1652,6 +1664,32 @@
             viewed.scrollIntoView({block: 'nearest'});
     }
 
+    /* Статус каждого героического юнита стороны на конец боя:
+       жив/погиб/сбежал и остаток HP. */
+    function heroStatusLines(s) {
+        const out = [];
+        for (const u of fullResult.units) {
+            if (u.sideId !== s.id || !u.hero)
+                continue;
+            const name = '★ ' + u.typeName + ' [' + (ENGINE.HERO_ICONS[u.icon] || 'Звезда') + ']';
+            if (u.dead) {
+                out.push(name + ' — погиб');
+                continue;
+            }
+            const hp = 'HP ' + u.hp + '/' + u.hpMax;
+            if (u.escaped) {
+                out.push(name + ' — сбежал, ' + hp);
+                continue;
+            }
+            if (u.hasAbilities === false) {
+                out.push(name + ' — жив, ' + hp + ' · без способностей');
+                continue;
+            }
+            out.push(name + ' — жив, ' + hp);
+        }
+        return out;
+    }
+
     function summaryBlock() {
         const wrap = node('div', null, 'log-final');
         wrap.append(node('p', '⚔ ИТОГИ СРАЖЕНИЯ', 'lf-title'));
@@ -1696,6 +1734,12 @@
                 (manualKills ? ' (в том числе вручную: ' + manualKills + ')' : '') +
                 ' · потеряно: ' + dead, 'lf-line'));
             row.append(node('p', 'Выживших: ' + survivors + ' · из них ранено: ' + wounded, 'lf-line'));
+            const hs = heroStatusLines(s);
+            if (hs.length) {
+                row.append(node('p', 'Герои:', 'lf-line'));
+                for (const h of hs)
+                    row.append(node('p', h, 'lf-line'));
+            }
             wrap.append(row);
         }
         if (manualTotal)
@@ -1816,15 +1860,6 @@
             dlg = document.createElement('dialog');
             dlg.id = 'hero-hit-dialog';
             document.body.append(dlg);
-            dlg.addEventListener('click', e => { /* закрытие по фону — атака принимается */
-                if (e.target !== dlg)
-                    return;
-                const r = dlg.getBoundingClientRect();
-                const inside = e.clientX >= r.left && e.clientX <= r.right &&
-                    e.clientY >= r.top && e.clientY <= r.bottom;
-                if (!inside)
-                    closeAs('skip');
-            });
             dlg.addEventListener('cancel', e => { /* Esc — атака принимается как есть */
                 e.preventDefault();
                 closeAs('skip');
@@ -1955,24 +1990,6 @@
         $('battle-error').textContent = '';
         setArmiesLocked(false);
     };
-
-    /* Закрытие диалогов по клику по фону. Клик по подложке попадает на сам элемент dialog.
-       Мазок через границу окна (mousedown на фоне, mouseup внутри или наоборот) даёт click
-       на dialog с координатами ВНУТРИ окна, поэтому точка клика сверяется с прямоугольником. */
-    for (const dlgId of ['army-dialog', 'territory-dialog']) {
-        const dlg = $(dlgId);
-        if (!dlg)
-            continue;
-        dlg.addEventListener('click', e => {
-            if (e.target !== dlg)
-                return;
-            const r = dlg.getBoundingClientRect();
-            const inside = e.clientX >= r.left && e.clientX <= r.right &&
-                e.clientY >= r.top && e.clientY <= r.bottom;
-            if (!inside)
-                dlg.close();
-        });
-    }
 
     /* ---------- СТАРТ ---------- */
     initSides();

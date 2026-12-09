@@ -106,6 +106,7 @@
         /* Герой: булев флаг; иконка обязательна и валидна — иначе подставляется «Звезда».
            У типов старых армий поля отсутствуют — трактуется как обычный юнит. */
         out.hero = t.hero === true;
+        out.hasAbilities = t.hasAbilities !== false;
         out.icon = out.hero ? (HERO_ICONS[String(t.icon)] ? String(t.icon) : 'star') : null;
         return out;
     }
@@ -164,6 +165,7 @@
                             multiAttack: t.multiAttack,
                             damage: t.damage,
                             hero: t.hero,
+                            hasAbilities: t.hasAbilities,
                             icon: t.icon,
                             heroUses: 0,
                             shieldUses: 0,
@@ -404,7 +406,7 @@
                         crit = true;
                     }
                 }
-                if (hit && t.hero) {
+                if (hit && t.hero && t.hasAbilities !== false) {
                     if (blockKind.has(t.id)) {
                         /* «Герой»/«Барьер» активен в этом раунде — все последующие атаки
                            по юниту провальны безусловно (крит не пробивает блок) */
