@@ -326,6 +326,7 @@
                 redraw();
             };
             heroPreviews.push(redraw);
+            redraw(); /* начальная отрисовка: селектор уже заполнен сохранённой иконкой */
             hrow.append(hchk, hlab, achk, alab, hsel, hprev);
             card.append(hrow);
             list.append(card);
@@ -1665,7 +1666,7 @@
     }
 
     /* Статус каждого героического юнита стороны на конец боя:
-       жив/погиб/сбежал и остаток HP. */
+       жив/погиб/сбежал, остаток HP и неиспользованные способности. */
     function heroStatusLines(s) {
         const out = [];
         for (const u of fullResult.units) {
@@ -1991,6 +1992,9 @@
         setArmiesLocked(false);
     };
 
+    /* Закрытие диалогов по клику по фону. Клик по подложке попадает на сам элемент dialog.
+       Мазок через границу окна (mousedown на фоне, mouseup внутри или наоборот) даёт click
+       на dialog с координатами ВНУТРИ окна, поэтому точка клика сверяется с прямоугольником. */
     /* ---------- СТАРТ ---------- */
     initSides();
     renderArmies();
