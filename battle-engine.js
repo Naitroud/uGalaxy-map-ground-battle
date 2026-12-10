@@ -249,7 +249,7 @@
             hu: state.units.map(u => u.heroUses || 0),
             su: state.units.map(u => u.shieldUses || 0),
             bu: state.units.map(u => u.barrierUses || 0),
-            fire: fire.map(f => [f[0], f[1]]),
+            fire: fire.map(f => f.slice(0, 7)),
             rolls: (rolls || []).map(r => r.save ? {save: 1, u: r.u, roll: r.roll, ok: r.ok} : [r.u, r.t, r.a, r.d, r.h, r.c]),
             scores: computeScores(state).map(s => ({...s}))
         };
@@ -401,7 +401,8 @@
                         killsBy[u.sideId] = (killsBy[u.sideId] || 0) + 1;
                     }
                 }
-                fire.push([curAttacker, curTarget]);
+                fire.push([curAttacker, curTarget, dmg, absorbed,
+                          crit ? 1 : 0, pierce ? 1 : 0, t.dead ? 1 : 0]);
                 hits++;
                 hitsBy[u.sideId] = (hitsBy[u.sideId] || 0) + 1;
             }
@@ -620,7 +621,7 @@
         return {
             units,
             scores: snap.scores.map(s => ({...s})),
-            fireLines: snap.fire.map(f => [f[0], f[1]]),
+            fireLines: snap.fire.map(f => f.length > 2 ? f.slice(0, 7) : [f[0], f[1]]),
             lastRolls: (snap.rolls || []).map(r => r && r.save ? {save: 1, u: r.u, roll: r.roll, ok: r.ok} : ({u: r[0], t: r[1], a: r[2], d: r[3], h: r[4], c: r[5]})),
             completedRounds: round,
             finished: round === state.completedRounds ? state.finished : false,

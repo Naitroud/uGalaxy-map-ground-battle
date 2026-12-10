@@ -71,9 +71,10 @@
     function typeLine(t) {
         const sh = (t.shield ?? 0) > 0 ? ` · Щ ${t.shield}` : '';
         const base = `${t.name}: ${t.count} · HP ${t.hp}${sh} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
+        const fl = (t.cosmoKnight ? ' · КР' : '') + (t.integratedShields ? ' · ИЩ' : '');
         if (!t.hero)
-            return base;
-        return base + ' · ★ ' + (ENGINE.HERO_ICONS[t.icon] || 'Звезда') +
+            return base + fl;
+        return base + fl + ' · ★ ' + (ENGINE.HERO_ICONS[t.icon] || 'Звезда') +
             (t.hasAbilities === false ? ' · без способностей' : '');
     }
 
@@ -342,6 +343,30 @@
             redraw(); /* начальная отрисовка: селектор уже заполнен сохранённой иконкой */
             hrow.append(hchk, hlab, achk, alab, hsel, hprev);
             card.append(hrow);
+            /* Строка флагов: Космо-рыцарь / Интегрированные щиты */
+            const frow = node('div', null, 'flags-row');
+            const kchk = node('input');
+            kchk.type = 'checkbox';
+            kchk.checked = !!t.cosmoKnight;
+            kchk.id = 'ck-chk-' + i;
+            kchk.setAttribute('aria-label', 'Космо-рыцарь — тип ' + (i + 1));
+            const klab = node('label', 'Космо-рыцарь');
+            klab.htmlFor = kchk.id;
+            const ischk = node('input');
+            ischk.type = 'checkbox';
+            ischk.checked = !!t.integratedShields;
+            ischk.id = 'is-chk-' + i;
+            ischk.setAttribute('aria-label', 'Интегрированные щиты — тип ' + (i + 1));
+            const islab = node('label', 'Интегрированные щиты');
+            islab.htmlFor = ischk.id;
+            kchk.onchange = () => {
+                t.cosmoKnight = kchk.checked;
+            };
+            ischk.onchange = () => {
+                t.integratedShields = ischk.checked;
+            };
+            frow.append(kchk, klab, ischk, islab);
+            card.append(frow);
             list.append(card);
         });
         $('type-add').disabled = draft.types.length >= 20;
@@ -352,7 +377,7 @@
         draft = item
             ? {id: item.id, name: item.name || '', color: item.color || '#70dae8', types: ENGINE.types(item).map(t => ({...t}))}
             : {id: uid(), name: '', color: PALETTE[armies.length % PALETTE.length],
-               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, shield: 0, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null}]};
+               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, shield: 0, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null, cosmoKnight: false, integratedShields: false}]};
         $('army-dialog-title').textContent = item ? 'РЕДАКТИРОВАНИЕ АРМИИ' : 'НОВАЯ АРМИЯ';
         $('army-name').value = draft.name;
         $('army-color').value = draft.color;
@@ -400,7 +425,7 @@
         b.addEventListener('click', () => $('hints-dialog').close()));
 
     $('type-add').onclick = () => {
-        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, shield: 0, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null});
+        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, shield: 0, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null, cosmoKnight: false, integratedShields: false});
         renderTypeList();
     };
     $('army-add').onclick = () => openArmyDialog(null);
@@ -661,7 +686,17 @@
                 order.forEach((ui, k) => {
                     const t = m === 1 ? 0 : (k / (m - 1) - 0.5) * span;
                     const a = angle + t;
-                    const r = SECTOR_RADIUS[sector] + jitter(ui) * 14;
+                    /* Полосы расстановки: Столкновение — между дугами Столкновения и
+                       арьергарда, арьергард — между дугами арьергарда и тыла, тыл —
+                       на своей дуге. Корень из доли выравнивает плотность по площади
+                       кольца (внешний край шире). Разброс детерминированный. */
+                    let r;
+                    if (sector === 'center')
+                        r = SECTOR_RADIUS.center + Math.sqrt(jitter(ui)) * (SECTOR_RADIUS.guard - SECTOR_RADIUS.center);
+                    else if (sector === 'guard')
+                        r = SECTOR_RADIUS.guard + Math.sqrt(jitter(ui)) * (SECTOR_RADIUS.rear - SECTOR_RADIUS.guard);
+                    else
+                        r = SECTOR_RADIUS.rear + jitter(ui) * 14;
                     pos[ui] = {x: CX + Math.cos(a) * r, y: CY + Math.sin(a) * r};
                 });
             }
@@ -685,6 +720,154 @@
         const g = Math.min(255, Math.round(parseInt(hex.slice(3, 5), 16) * k));
         const b = Math.min(255, Math.round(parseInt(hex.slice(5, 7), 16) * k));
         return 'rgb(' + r + ',' + g + ',' + b + ')';
+    }
+
+    /* rgba из hex — для маркеров выстрела (орел и вспышка работают с прозрачностью) */
+    function rgbaCol(hex, a) {
+        if (!/^#[0-9a-fA-F]{6}$/.test(hex))
+            return hex;
+        return 'rgba(' + parseInt(hex.slice(1, 3), 16) + ',' + parseInt(hex.slice(3, 5), 16) + ',' +
+            parseInt(hex.slice(5, 7), 16) + ',' + a.toFixed(3) + ')';
+    }
+
+    /* ---------- Анимация выстрела — вариант 2 «Импульс-кольцо» со стенда ----------
+       Полный набор панели: линия по классу урона (dmgClass/LINE_STYLES/drawShotLine),
+       маркер-кольцо у стрелка (drawRing), снаряд-импульс по линии (drawPulse),
+       вспышка попадания с меткой урона (drawImpact). Свечение линий — через shadowBlur,
+       НЕ широким штрихом, иначе вокруг тёмного ядра появятся двойные «рельсы».
+       Поверх стендовых классов — семантика щита проекта: если щит поглотил часть
+       урона, линия гаснет к цели (градиент пропорционально дошедшему урону);
+       крит — белое горячее ядро поверх; гибель цели — кольцо попадания красным. */
+    const MARKER_WHITE = '#fff6d6';
+    const HIT_FRAC = 0.62; /* момент попадания импульса в цель */
+    function dmgClass(d) {
+        return d < 5 ? 0 : (d === 5 ? 1 : 2);
+    }
+    const LINE_STYLES = [
+        { core: '#a855f7', glow: null },
+        { core: '#4f8ef7', glow: '#4f8ef7', blur: 7 },
+        { core: '#000000', glow: '#9fd0ff', blur: 9, haloBlur: 16, haloAlpha: 0.45 }
+    ];
+    function lineStyle(dmg) {
+        return LINE_STYLES[dmgClass(dmg)];
+    }
+    function drawShotLine(g, x1, y1, x2, y2, dmg, a, fade, crit) {
+        if (a <= 0)
+            return;
+        const st = lineStyle(dmg);
+        const soft = fade != null && fade < 1; /* щит поглотил часть урона — линия гаснет к цели */
+        const mkGrad = c => {
+            const gr = g.createLinearGradient(x1, y1, x2, y2);
+            gr.addColorStop(0, c);
+            gr.addColorStop(1, rgbaCol(c, Math.max(0, fade)));
+            return gr;
+        };
+        g.save();
+        g.lineCap = 'round';
+        if (st.glow) {
+            const glowC = st.glow;
+            g.globalAlpha = a;
+            g.strokeStyle = soft ? mkGrad(glowC) : glowC;
+            g.lineWidth = 1;
+            g.shadowColor = glowC;
+            g.shadowBlur = st.blur;
+            g.beginPath();
+            g.moveTo(x1, y1);
+            g.lineTo(x2, y2);
+            g.stroke();
+            if (st.haloBlur) { /* широкий мягкий ореол тяжёлого */
+                g.shadowBlur = st.haloBlur;
+                g.globalAlpha = a * st.haloAlpha;
+                g.beginPath();
+                g.moveTo(x1, y1);
+                g.lineTo(x2, y2);
+                g.stroke();
+            }
+        }
+        g.shadowBlur = 0;
+        g.globalAlpha = a;
+        g.strokeStyle = soft ? mkGrad(st.core) : st.core;
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(x1, y1);
+        g.lineTo(x2, y2);
+        g.stroke();
+        if (crit) { /* подтверждённый крит — белое горячее ядро поверх */
+            g.strokeStyle = MARKER_WHITE;
+            g.beginPath();
+            g.moveTo(x1, y1);
+            g.lineTo(x2, y2);
+            g.stroke();
+        }
+        g.restore();
+    }
+    /* Маркер: импульс-кольцо у стрелка (0..0.3 фазы). Радиус масштабируется
+       под фактический размер юнита проекта (на стенде U_R = 11, здесь точки мельче). */
+    function drawRing(g, sx, sy, R, color, local, a) {
+        const p = local / 0.3;
+        if (p >= 1 || a <= 0)
+            return;
+        g.strokeStyle = rgbaCol(color, (1 - p) * a);
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.arc(sx, sy, R + 2 + (12 + R * 2) * p, 0, 7);
+        g.stroke();
+    }
+    /* Импульс по линии: снаряд-отрезок 7 px + хвост из трёх звеньев; летит до HIT_FRAC.
+       Тонировка по классу урона: слабый — белый болт, тяжёлый — тёмное ядро в ореоле. */
+    function drawPulse(g, s, local, a) {
+        if (local <= 0.005 || local > HIT_FRAC)
+            return;
+        const k = local / HIT_FRAC;
+        const px = s.x + (s.tx - s.x) * k, py = s.y + (s.ty - s.y) * k;
+        const dx = s.tx - s.x, dy = s.ty - s.y, len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len, uy = dy / len;
+        const st = lineStyle(s.dmg);
+        const glowC = st.glow || st.core;
+        const coreC = s.dmg >= 6 ? '#0a0f14' : '#ffffff';
+        g.save();
+        g.globalCompositeOperation = 'lighter';
+        g.lineCap = 'round';
+        for (let i = 1; i <= 3; i++) { /* хвост */
+            const off = 6 + i * 5, seg = 5 - i * 1.2;
+            g.strokeStyle = rgbaCol(glowC, Math.max(0, a * (0.55 - 0.16 * i)));
+            g.lineWidth = 2.2 - i * 0.5;
+            g.beginPath();
+            g.moveTo(px - ux * off, py - uy * off);
+            g.lineTo(px - ux * (off + seg), py - uy * (off + seg));
+            g.stroke();
+        }
+        g.strokeStyle = rgbaCol(glowC, 0.9 * a); /* свечение ядра */
+        g.shadowColor = glowC;
+        g.shadowBlur = 8;
+        g.lineWidth = 4;
+        g.beginPath();
+        g.moveTo(px - ux * 3.5, py - uy * 3.5);
+        g.lineTo(px + ux * 3.5, py + uy * 3.5);
+        g.stroke();
+        g.globalCompositeOperation = 'source-over'; /* сердцевина */
+        g.shadowBlur = 0;
+        g.strokeStyle = coreC;
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(px - ux * 3.5, py - uy * 3.5);
+        g.lineTo(px + ux * 3.5, py + uy * 3.5);
+        g.stroke();
+        g.restore();
+    }
+    /* Кольцо попадания у цели. Гибель цели — кольцо красным. Метку урона не рисуем. */
+    function drawImpact(g, s, local) {
+        if (local < HIT_FRAC || local > 0.88)
+            return;
+        const k = (local - HIT_FRAC) / (0.88 - HIT_FRAC);
+        const col = s.killed ? '#ff6b6b' : s.tcolor;
+        g.save();
+        g.strokeStyle = rgbaCol(col, (1 - k) * 0.9);
+        g.lineWidth = 2 - 1.2 * k;
+        g.beginPath();
+        g.arc(s.tx, s.ty, 3 + k * 20, 0, 7);
+        g.stroke();
+        g.restore();
     }
 
     /* ---------- Золотые значки героев ---------- */
@@ -1001,6 +1184,7 @@
         /* Выстрелы раунда проигрываются последовательно: видна ровно одна линия,
            в момент начала следующего слота предыдущая исчезает, последняя гаснет в конце. */
         const shots = result.fireLines.length;
+        let markerShot = null; /* активный выстрел для маркера стрелка */
         if (shots && p > 0) {
             const idx = Math.min(shots - 1, Math.floor(p * shots));
             const local = shots > 1 ? (p - idx / shots) * shots : p;
@@ -1008,17 +1192,21 @@
             if (idx === shots - 1 && p > 0.9)
                 alpha *= Math.max(0, 1 - (p - 0.9) / 0.1);
             if (alpha > 0) {
-                const [ai, ti] = result.fireLines[idx];
+                const f = result.fireLines[idx];
+                const ai = f[0], ti = f[1];
+                /* данные выстрела: старые снимки хранят только [стрелок, цель] —
+                   урон тогда берём из типа стрелка */
+                const dmg = f[2] != null ? f[2] : (result.units[ai].damage ?? 1);
+                const absorbed = f[3] || 0;
+                const crit = !!f[4], pierce = !!f[5], killed = !!f[6];
+                const dealt = Math.max(0, dmg - absorbed);
+                const fade = absorbed > 0 ? dealt / dmg : 1;
                 const a = pos[ai], b = pos[ti];
-                ctx.save();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = sideColor(result.units[ai].sideId); /* цвет стороны-стрелка */
-                ctx.globalAlpha = 0.65 * alpha;
-                ctx.beginPath();
-                ctx.moveTo(a.x, a.y);
-                ctx.lineTo(b.x, b.y);
-                ctx.stroke();
-                ctx.restore();
+                markerShot = {x: a.x, y: a.y, tx: b.x, ty: b.y, r: unitR(ai),
+                    color: sideColor(result.units[ai].sideId),
+                    tcolor: sideColor(result.units[ti].sideId),
+                    dmg, dealt, killed, crit, fade, local, alpha};
+                drawShotLine(ctx, a.x, a.y, b.x, b.y, dmg, alpha, fade, crit);
             }
         }
         /* Два прохода: сначала все обычные юниты, затем герои —
@@ -1055,6 +1243,11 @@
             if (result.units[i].hero)
                 drawUnit(i);
         ctx.globalAlpha = 1;
+        if (markerShot) {
+            drawRing(ctx, markerShot.x, markerShot.y, markerShot.r, markerShot.color, markerShot.local, markerShot.alpha);
+            drawPulse(ctx, markerShot, markerShot.local, markerShot.alpha);
+            drawImpact(ctx, markerShot, markerShot.local);
+        }
         if (selection.size) {
             ctx.lineWidth = 2;
             ctx.strokeStyle = '#eaf6ff';
