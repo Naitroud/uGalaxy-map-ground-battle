@@ -1,7 +1,11 @@
 /* battle-engine.js — боевой движок тактического симулятора (самодостаточный модуль).
    Правила:
    - Юнит — солдат: HP, атака (мин–макс), защита (мин–макс), МультиАтака (число атак за раунд),
-     Урон (HP, снимаемое одной успешной атакой).
+     Урон (HP, снимаемое одной успешной атакой), Щит (прочность; принимает урон первым,
+     остаток после обнуления щита идёт по ХП — правило overdamage; спас-бросок — только по ХП).
+   - Космо-рыцарь (флаг типа): урон юнита игнорирует щит цели и идёт напрямую по ХП.
+     Интегрированные щиты (флаг типа): щит такого юнита игнорировать нельзя —
+     даже Космо-рыцарю; флаг цели перекрывает флаг атакующего.
    - Сектора: Столкновение (атакует), арьергард (атакует), тыл (не атакует).
    - В чужой тыл попасть нельзя, пока у стороны целы Столкновение и арьергард.
    - Солдат в тылу сбегает через 3 раунда; если у стороны выбито всё поле боя — тыл бежит сразу.
@@ -88,10 +92,12 @@
             defenseMin: t.defenseMin ?? 5,
             defenseMax: t.defenseMax ?? 20,
             multiAttack: t.multiAttack ?? 1,
-            damage: t.damage ?? 1
+            damage: t.damage ?? 1,
+            shield: t.shield ?? 0
         };
         const BOUNDS = {count: [0, 100000], hp: [1, 300], attackMin: [0, 1000], attackMax: [0, 1000],
-                        defenseMin: [0, 1000], defenseMax: [0, 1000], multiAttack: [1, 100], damage: [0, 100000]};
+                        defenseMin: [0, 1000], defenseMax: [0, 1000], multiAttack: [1, 100], damage: [0, 100000],
+                        shield: [0, 100000]};
         for (const k of Object.keys(BOUNDS)) {
             const [lo, hi] = BOUNDS[k];
             out[k] = Number(out[k]);
@@ -112,6 +118,10 @@
         out.hero = t.hero === true;
         out.hasAbilities = t.hasAbilities !== false;
         out.icon = out.hero ? (HERO_ICONS[String(t.icon)] ? String(t.icon) : 'star') : null;
+        /* Космо-рыцарь и Интегрированные щиты: булевы флаги; у старых армий
+           поля отсутствуют — трактуется как «выключено». */
+        out.cosmoKnight = t.cosmoKnight === true;
+        out.integratedShields = t.integratedShields === true;
         return out;
     }
 
@@ -170,11 +180,15 @@
                             damage: t.damage,
                             hero: t.hero,
                             hasAbilities: t.hasAbilities,
+                            cosmoKnight: t.cosmoKnight,
+                            integratedShields: t.integratedShields,
                             icon: t.icon,
                             heroUses: 0,
                             shieldUses: 0,
                             barrierUses: 0,
                             hpMax: t.hp,
+                            shield: t.shield,
+                            shieldMax: t.shield,
                             armyColor: String(a.color || ''),
                             sector: placed + i < centerCount ? 'center' : 'guard',
                             rearTurns: 0,
@@ -231,6 +245,7 @@
             esc: state.units.map(u => u.escaped ? 1 : 0),
             w: state.units.map(u => u.wounded ? 1 : 0),
             dead: state.units.map(u => u.dead ? 1 : 0),
+            sh: state.units.map(u => u.shield || 0),
             hu: state.units.map(u => u.heroUses || 0),
             su: state.units.map(u => u.shieldUses || 0),
             bu: state.units.map(u => u.barrierUses || 0),
@@ -364,7 +379,13 @@
                              h: (hit && !repelled) ? 1 : 0, c: crit ? 1 : 0});
             if (hit && !repelled) {
                 const dmg = Math.max(0, u.damage == null ? 1 : u.damage);
-                t.hp -= dmg;
+                /* Щит первым принимает урон; остаток после обнуления прочности идёт по ХП (overdamage).
+                   Космо-рыцарь игнорирует щит цели — урон идёт напрямую по ХП,
+                   но только если у цели нет интегрированных щитов. */
+                const pierce = u.cosmoKnight && !t.integratedShields;
+                const absorbed = pierce ? 0 : Math.min(t.shield || 0, dmg);
+                t.shield -= absorbed;
+                t.hp -= dmg - absorbed;
                 if (t.hp <= 0) {
                     /* Спас-бросок от смерти: d20 (1–20), успех при 15+ */
                     const saveRoll = ri(rnd, 1, 20);
@@ -453,6 +474,8 @@
                             unitId: t.id, typeName: t.typeName, armyName: t.armyName,
                             sideId: t.sideId, sideName: side.name || '', sideColor: side.color || '',
                             hp: t.hp, maxHp: t.hpMax != null ? t.hpMax : t.hp,
+                            shield: t.shield || 0,
+                            shieldMax: t.shieldMax != null ? t.shieldMax : (t.shield || 0),
                             attackRoll: aRoll, attackMax: aMaxOf(u),
                             defenseRoll: dRoll, defenseMax: dMaxOf(t),
                             crit,
@@ -589,6 +612,7 @@
             escaped: !!snap.esc[i],
             dead: !!snap.dead[i],
             wounded: !!(snap.w && snap.w[i]),
+            shield: snap.sh ? snap.sh[i] : (u.shieldMax ?? 0),
             heroUses: snap.hu ? snap.hu[i] : 0,
             shieldUses: snap.su ? snap.su[i] : 0,
             barrierUses: snap.bu ? snap.bu[i] : 0

@@ -387,6 +387,13 @@ dialog#army-dialog{
     background:#080f17;border:1px solid var(--line);border-radius:4px;
     color:var(--ink);padding:6px 8px;font-size:13px;
 }
+.type-form-head .type-count{
+    flex:0 0 88px;
+    gap:2px;
+    font-size:11px;
+    color:var(--muted);
+}
+.type-form-head .type-count input{width:100%}
 .type-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .type-grid label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted)}
 .type-grid input{
@@ -553,6 +560,9 @@ dialog#army-dialog{
     cursor:pointer;
 }
 .hero-row input[type=checkbox]{accent-color:var(--gold)}
+/* Строка флагов (Космо-рыцарь / Интегрированные щиты) продолжает блок строки героя:
+   без второго разделителя, чуть плотнее */
+.flags-row{border-top:none;margin-top:4px;padding-top:2px}
 .hero-row select:disabled{opacity:.45}
 .hero-preview{
     width:32px;
@@ -603,3 +613,65 @@ dialog#army-dialog{
     background:#333f4c;
     color:#eaf3ff;
 }
+
+
+/* ---------- Кнопка «?» и диалог подсказок в редакторе армии ---------- */
+.army-hint-row{
+    display:flex;
+    gap:8px;
+    align-items:center;
+    justify-content:space-between;
+}
+.hints-btn{
+    color:var(--gold);
+    font-weight:700;
+    flex:none;
+}
+.hints-btn:hover:not(:disabled){
+    border-color:var(--gold);
+    color:#f3e3bd;
+}
+#hints-dialog{
+    background:var(--panel-raised);
+    color:var(--ink);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:20px 22px;
+    width:min(440px,92vw);
+    max-height:85dvh;
+    overflow:auto;
+}
+#hints-dialog::backdrop{background:#000a}
+#hints-dialog:not([open]){display:none}
+#hints-dialog[open]{display:flex;flex-direction:column;gap:14px}
+#hints-dialog h3{
+    margin:0;
+    font-size:15px;
+    letter-spacing:1.4px;
+    color:var(--gold);
+}
+.hints-block{display:flex;flex-direction:column;gap:6px}
+.hints-block h4{
+    margin:0;
+    font-size:12px;
+    letter-spacing:.6px;
+    color:var(--cyan);
+    font-weight:600;
+}
+.hints-table{
+    border-collapse:collapse;
+    width:100%;
+    font-size:12.5px;
+}
+.hints-table td{
+    border:1px solid var(--line);
+    padding:6px 10px;
+}
+.hints-table td:first-child{color:var(--ink)}
+.hints-val{
+    font-family:'SFMono-Regular',Consolas,monospace;
+    color:var(--gold);
+    text-align:right;
+    white-space:nowrap;
+}
+.hints-note{font-size:11px;color:var(--muted);margin:0}

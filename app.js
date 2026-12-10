@@ -69,7 +69,8 @@
     /* ---------- ЛЕВАЯ ПАНЕЛЬ: СПИСОК АРМИЙ ---------- */
 
     function typeLine(t) {
-        const base = `${t.name}: ${t.count} · HP ${t.hp} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
+        const sh = (t.shield ?? 0) > 0 ? ` · Щ ${t.shield}` : '';
+        const base = `${t.name}: ${t.count} · HP ${t.hp}${sh} · МА ${t.multiAttack ?? 1} · У ${t.damage ?? 1} · А ${t.attackMin}–${t.attackMax} · З ${t.defenseMin}–${t.defenseMax} · ПЗ ${t.psiMin ?? t.defenseMin}–${t.psiMax ?? t.defenseMax}`;
         if (!t.hero)
             return base;
         return base + ' · ★ ' + (ENGINE.HERO_ICONS[t.icon] || 'Звезда') +
@@ -201,10 +202,10 @@
     let draft = null;
     const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2);
 
-    /* Сетка редактора: 3 строки × 4 столбца. Порядок = порядок заполнения по строкам. */
+    /* Сетка редактора: «Количество» живёт в шапке карточки типа; «Щит» — справа от HP. */
     const TYPE_FIELDS = [
-        ['count', 'Численность', 0, 100000],
         ['hp', 'HP', 1, 300],
+        ['shield', 'Щит', 0, 100000],
         ['multiAttack', 'МультиАтака', 1, 100],
         ['damage', 'Урон', 0, 100000],
         ['attackMin', 'Атака от', 0, 1000],
@@ -238,7 +239,17 @@
                 draft.types.splice(i, 1);
                 renderTypeList();
             };
-            top.append(name, rm);
+            const cntWrap = node('label', 'Кол-во');
+            cntWrap.className = 'type-count';
+            const cnt = node('input');
+            cnt.type = 'number';
+            cnt.value = t.count != null ? t.count : 10;
+            cnt.min = 0;
+            cnt.max = 100000;
+            cnt.setAttribute('aria-label', `Количество — тип ${i + 1}`);
+            cnt.oninput = () => t.count = cnt.value === '' ? '' : Number(cnt.value);
+            cntWrap.append(cnt);
+            top.append(name, cntWrap, rm);
             card.append(top);
             const grid = node('div', null, 'type-grid');
             for (const [key, label, min, max] of TYPE_FIELDS) {
@@ -249,7 +260,8 @@
                     key === 'psiMin' ? (t.defenseMin ?? 5) :
                     key === 'psiMax' ? (t.defenseMax ?? 20) :
                     key === 'multiAttack' ? 1 :
-                    key === 'damage' ? 1 : '';
+                    key === 'damage' ? 1 :
+                    key === 'shield' ? 0 : '';
                 input.min = min;
                 input.max = max;
                 input.setAttribute('aria-label', `${label} — тип ${i + 1}`);
@@ -340,7 +352,7 @@
         draft = item
             ? {id: item.id, name: item.name || '', color: item.color || '#70dae8', types: ENGINE.types(item).map(t => ({...t}))}
             : {id: uid(), name: '', color: PALETTE[armies.length % PALETTE.length],
-               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null}]};
+               types: [{id: uid(), name: 'Ополчение', count: 20, hp: 3, shield: 0, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null}]};
         $('army-dialog-title').textContent = item ? 'РЕДАКТИРОВАНИЕ АРМИИ' : 'НОВАЯ АРМИЯ';
         $('army-name').value = draft.name;
         $('army-color').value = draft.color;
@@ -380,13 +392,15 @@
         renderSides();
     });
 
-    /* Справочник эталонных юнитов — вставляется один раз под кнопкой добавления типа */
-    const unitsHint = node('p', 'Щит 3 класса — Хп = 6\nЩит 5 класса — Хп = 19\nУрон U-09 = 2\nУрон Гекатлона = 6');
-    unitsHint.style.cssText = 'white-space:pre-line;color:var(--muted);font-size:11px;padding:6px 16px 2px';
-    $('type-add').after(unitsHint);
+    /* Справочник прочности щитов и урона оружия — диалоговое окно по кнопке «?»
+       рядом с заголовком «СОСТАВ АРМИИ». Статический текст убран: цифры
+       обновляются в одном месте — в разметке hints-dialog. */
+    $('hints-btn').onclick = () => $('hints-dialog').showModal();
+    document.querySelectorAll('#hints-dialog [data-close]').forEach(b =>
+        b.addEventListener('click', () => $('hints-dialog').close()));
 
     $('type-add').onclick = () => {
-        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null});
+        draft.types.push({id: uid(), name: 'Новый тип', count: 10, hp: 3, shield: 0, attackMin: 5, attackMax: 20, defenseMin: 5, defenseMax: 20, psiMin: 5, psiMax: 20, multiAttack: 1, damage: 1, hero: false, icon: null});
         renderTypeList();
     };
     $('army-add').onclick = () => openArmyDialog(null);
@@ -1961,6 +1975,10 @@
             (ev.sideName ? ' · сторона «' + ev.sideName + '»' : '') + '</p>' +
             '<div class="hero-hit-stats">' +
             '<p>Текущее HP: <strong>' + Math.max(0, ev.hp) + ' / ' + ev.maxHp + '</strong></p>' +
+            '<p>' + (ev.shieldMax > 0 ?
+                'Щит: <strong>' + Math.max(0, ev.shield) + ' / ' + ev.shieldMax + '</strong>' +
+                (ev.shield <= 0 ? ' <em>(разрушен)</em>' : '') :
+                'Щит: нет') + '</p>' +
             '<p>Бросок атаки ' + ev.attackRoll + ' против защиты ' + ev.defenseRoll +
             (ev.crit ? ' · <span class="hero-hit-crit">подтверждённый крит — пробивает любую защиту, кроме «Героя» и «Барьера»</span>' : '') + '</p>' +
             '</div>' +

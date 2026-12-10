@@ -82,7 +82,9 @@
       <label>Название <input id="army-name" maxlength="80" required></label>
       <label>Цвет <input type="color" id="army-color" value="#70dae8"></label>
     </div>
-    <div class="editor-section-title">СОСТАВ АРМИИ · ТИПЫ СОЛДАТ</div>
+    <div class="editor-section-title army-hint-row">СОСТАВ АРМИИ · ТИПЫ СОЛДАТ
+      <button type="button" id="hints-btn" class="icon-btn small hints-btn" aria-label="Подсказки: прочность щитов и урон оружия" title="Подсказки: прочность щитов и урон оружия">?</button>
+    </div>
     <div id="type-list"></div>
     <button type="button" id="type-add" class="primary-btn">＋ Добавить тип солдат</button>
     <p id="army-error" class="army-error"></p>
@@ -91,6 +93,31 @@
       <button type="submit" value="save" class="primary-btn" id="army-save">Сохранить</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="hints-dialog">
+  <h3>Справочник: щиты и оружие</h3>
+  <div class="hints-block">
+    <h4>Прочность щитов по классам</h4>
+    <table class="hints-table">
+      <tr><td>Щиты 3 класса</td><td class="hints-val">5 хп</td></tr>
+      <tr><td>Щиты 4 класса</td><td class="hints-val">17 хп</td></tr>
+      <tr><td>Щиты 4+ класса</td><td class="hints-val">18 хп</td></tr>
+    </table>
+    <p class="hints-note">Щит принимает урон первым; остаток после обнуления щита идёт по ХП.</p>
+  </div>
+  <div class="hints-block">
+    <h4>Урон оружия</h4>
+    <table class="hints-table">
+      <tr><td>U-09 и простое энергетическое оружие</td><td class="hints-val">2</td></tr>
+      <tr><td>Плазменное оружие</td><td class="hints-val">5</td></tr>
+      <tr><td>Гекатлон</td><td class="hints-val">6</td></tr>
+    </table>
+    <p class="hints-note">Урон — сколько HP снимает одна успешная атака.</p>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" class="ghost-btn" data-close>Понятно</button>
+  </div>
 </dialog>
 
 <dialog id="territory-dialog">
